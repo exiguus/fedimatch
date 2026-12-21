@@ -1,0 +1,149 @@
+package config_test
+
+import (
+	"testing"
+	"time"
+
+	"github.com/exiguus/fedimatch/internal/config"
+)
+
+// clearEnv sets all known keys to empty (which means "use default").
+func clearEnv(t *testing.T) {
+	t.Helper()
+	keys := []string{
+		"FEDIMATCH_HANDLE", "FEDIMATCH_DATA_DIR",
+		"PORT", "RATE_LIMIT_RPS", "RATE_LIMIT_BURST", "WEB_BASE_URL", "TRUSTED_PROXIES",
+		"CRAWL_MAX_INSTANCES_PER_RUN", "CRAWL_MAX_USERS_PER_INSTANCE",
+		"CRAWL_DELAY_SECONDS", "CRAWL_JITTER_SECONDS", "CRAWL_BETWEEN_INSTANCES_SECONDS",
+		"CRAWL_REQUEST_BUDGET", "CRAWL_RECRAWL_HOURS", "CRAWL_STATUSES_PER_USER",
+		"CRAWL_CONNECTIONS_PER_USER", "CRAWL_MAX_STORED_PEERS", "CRAWL_SKIP_BOTS",
+		"CRAWL_FETCH_CONNECTIONS", "CRAWL_TIMEOUT_SECONDS", "CRAWL_USER_AGENT",
+		"PROFILE_STATUSES_LIMIT", "PROFILE_CONNECTIONS_LIMIT", "PROFILE_MAX_INTERESTS",
+		"PROFILE_CREATE_STUBS",
+		"MATCH_LANGUAGES", "MATCH_MIN_SCORE", "MATCH_TOP_N",
+		"TELEGRAM_TOKEN", "TELEGRAM_CHAT_ID",
+	}
+	for _, key := range keys {
+		t.Setenv(key, "")
+	}
+}
+
+func TestLoadDefaults(t *testing.T) {
+	clearEnv(t)
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatalf("Load failed: %v", err)
+	}
+
+	if cfg.Web.Port != "8080" {
+		t.Errorf("Port: expected 8080, got %q", cfg.Web.Port)
+	}
+	if cfg.Crawl.MaxInstancesPerRun != config.HardCapInstancesPerRun {
+		t.Errorf("MaxInstancesPerRun: expected %d, got %d",
+			config.HardCapInstancesPerRun, cfg.Crawl.MaxInstancesPerRun)
+	}
+	if cfg.Crawl.MaxUsersPerInstance != config.HardCapUsersPerInstance {
+		t.Errorf("MaxUsersPerInstance: expected %d, got %d",
+			config.HardCapUsersPerInstance, cfg.Crawl.MaxUsersPerInstance)
+	}
+	if cfg.Crawl.Delay != 3*time.Second {
+		t.Errorf("Delay: expected 3s, got %v", cfg.Crawl.Delay)
+	}
+	if cfg.Crawl.RecrawlInterval != 168*time.Hour {
+		t.Errorf("RecrawlInterval: expected 168h, got %v", cfg.Crawl.RecrawlInterval)
+	}
+	if !cfg.Crawl.SkipBots || !cfg.Crawl.FetchConnections || !cfg.Profile.CreateStubs {
+		t.Errorf("expected boolean defaults to be true: %+v", cfg.Crawl)
+	}
+	if len(cfg.Match.Languages) != 2 || cfg.Match.Languages[0] != "en" || cfg.Match.Languages[1] != "de" {
+		t.Errorf("Languages: expected [en de], got %v", cfg.Match.Languages)
+	}
+	if cfg.Match.MinScore != 0.10 {
+		t.Errorf("MinScore: expected 0.10, got %v", cfg.Match.MinScore)
+	}
+	if cfg.DataDir != "./data" {
+		t.Errorf("DataDir: expected ./data, got %q", cfg.DataDir)
+	}
+}
+
+func TestLoadOverrides(t *testing.T) {
+	clearEnv(t)
+	t.Setenv("PORT", "9090")
+	t.Setenv("CRAWL_DELAY_SECONDS", "7.5")
+	t.Setenv("CRAWL_SKIP_BOTS", "false")
+	t.Setenv("CRAWL_MAX_INSTANCES_PER_RUN", "3")
+	t.Setenv("MATCH_LANGUAGES", "en, fr ,de")
+	t.Setenv("MATCH_MIN_SCORE", "0.25")
+
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatalf("Load failed: %v", err)
+	}
+
+	if cfg.Web.Port != "9090" {
+		t.Errorf("Port: expected 9090, got %q", cfg.Web.Port)
+	}
+	if cfg.Crawl.Delay != 7500*time.Millisecond {
+		t.Errorf("Delay: expected 7.5s, got %v", cfg.Crawl.Delay)
+	}
+	if cfg.Crawl.SkipBots {
+		t.Errorf("SkipBots: expected false")
+	}
+	if cfg.Crawl.MaxInstancesPerRun != 3 {
+		t.Errorf("MaxInstancesPerRun: expected 3 (lowered), got %d", cfg.Crawl.MaxInstancesPerRun)
+	}
+	if len(cfg.Match.Languages) != 3 || cfg.Match.Languages[1] != "fr" {
+		t.Errorf("Languages: expected [en fr de], got %v", cfg.Match.Languages)
+	}
+	if cfg.Match.MinScore != 0.25 {
+		t.Errorf("MinScore: expected 0.25, got %v", cfg.Match.MinScore)
+	}
+}
+
+func TestLoadHardCaps(t *testing.T) {
+	clearEnv(t)
+	t.Setenv("CRAWL_MAX_INSTANCES_PER_RUN", "99")
+	t.Setenv("CRAWL_MAX_USERS_PER_INSTANCE", "50")
+
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatalf("Load failed: %v", err)
+	}
+	if cfg.Crawl.MaxInstancesPerRun != config.HardCapInstancesPerRun {
+		t.Errorf("expected clamp to %d, got %d",
+			config.HardCapInstancesPerRun, cfg.Crawl.MaxInstancesPerRun)
+	}
+	if cfg.Crawl.MaxUsersPerInstance != config.HardCapUsersPerInstance {
+		t.Errorf("expected clamp to %d, got %d",
+			config.HardCapUsersPerInstance, cfg.Crawl.MaxUsersPerInstance)
+	}
+}
+
+func TestLoadInvalidValuesFallBack(t *testing.T) {
+	clearEnv(t)
+	t.Setenv("CRAWL_DELAY_SECONDS", "abc")
+	t.Setenv("CRAWL_REQUEST_BUDGET", "-5")
+	t.Setenv("RATE_LIMIT_RPS", "xyz")
+	t.Setenv("CRAWL_SKIP_BOTS", "notabool")
+	t.Setenv("CRAWL_RECRAWL_HOURS", "-1")
+
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatalf("Load failed: %v", err)
+	}
+	if cfg.Crawl.Delay != 3*time.Second {
+		t.Errorf("Delay: expected default 3s, got %v", cfg.Crawl.Delay)
+	}
+	if cfg.Crawl.RequestBudget != 100 {
+		t.Errorf("RequestBudget: expected default 100, got %d", cfg.Crawl.RequestBudget)
+	}
+	if cfg.Crawl.RecrawlInterval != 168*time.Hour {
+		t.Errorf("RecrawlInterval: expected default 168h, got %v", cfg.Crawl.RecrawlInterval)
+	}
+	if cfg.Web.RateLimitRPS != 10.0 {
+		t.Errorf("RateLimitRPS: expected default 10, got %v", cfg.Web.RateLimitRPS)
+	}
+	if !cfg.Crawl.SkipBots {
+		t.Errorf("SkipBots: expected default true")
+	}
+}

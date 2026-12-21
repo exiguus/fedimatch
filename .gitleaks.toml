@@ -1,0 +1,11 @@
+title = "fedimatch gitleaks configuration"
+
+# Use the default ruleset (AWS keys, GitHub tokens, generic API keys, ...).
+[extend]
+useDefault = true
+
+# Add path-specific allowlists here only if a default rule false-positives,
+# for example:
+# [allowlist]
+# description = "placeholder file with empty values only"
+# paths = ['''^path/to/file$''']

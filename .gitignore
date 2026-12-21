@@ -1,2 +1,7 @@
-.*
+/fedimatch
+bin/
+data/
 
+# Secrets — never commit these.
+.env
+.telegram-credentials
