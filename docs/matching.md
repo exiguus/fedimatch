@@ -4,9 +4,10 @@ This document describes how fedimatch builds interest profiles and scores
 candidates. It is the reference for the algorithm; if the code changes, update
 this file in the same change (see AGENT.md, definition of done).
 
-Code locations: tokenization and vectors in `internal/textvec`, owner vector
-in `internal/profile`, user vectors in `internal/crawler`, scoring and
-selection in `internal/matching`, daily send in `internal/notify`.
+Code locations: tokenization, dictionaries and vectors in `internal/textvec`
+(word lists in `internal/textvec/dict`), owner vectors in `internal/profile`,
+user vectors in `internal/crawler`, scoring and selection in
+`internal/matching`, daily send in `internal/notify`.
 
 Pipeline: `profile` (weekly) builds `me.md` → `crawl` (daily) builds user
 profiles → `match` scores all users into `matches/latest.md` → `notify`
@@ -28,12 +29,12 @@ Text is converted to interest terms by the following rules, in order:
    separators, never part of a term.
 5. **Short tokens dropped** — fewer than 2 characters.
 6. **Pure numbers dropped.**
-7. **Stopwords dropped** — built-in English and German lists (`stopwordsEN`,
-   `stopwordsDE`).
+7. **Stopwords dropped** — English and German lists
+   (`dict/<lang>/stopwords.txt`).
 8. **Noise words dropped** (`noiseWords`) — URL fragments (`http`, `https`,
    `www`, `com`, `org`, `net`, `io`) and contraction fragments (`ve`, `ll`,
    `re`, `don`).
-9. **Verbs dropped** (`verbWordsEN`, `verbWordsDE`) — base forms and frequent
+9. **Verbs dropped** (`dict/<lang>/verbs.txt`) — base forms and frequent
    inflections. The matching keeps **nouns and names (Sachwörter)** and drops
    **verbs (Tunwörter)**. This is a list-based approximation, not a real POS
    tagger: ambiguous words that can be noun and verb lean verb, except
@@ -42,70 +43,151 @@ Text is converted to interest terms by the following rules, in order:
 10. **User extra stopwords dropped** — comma-separated `TEXT_EXTRA_STOPWORDS`
     in `.env`, for domain-specific noise the built-in lists miss.
 
-Hashtags are filtered through the same rules (owner: `filterTags` in
-`internal/profile`; users: `mergeStatuses` in `internal/crawler`): a tag that
-tokenizes to nothing (too short, pure number, stopword, noise word, verb) is
-dropped.
+### Dictionary files
 
-## 2. Vector building
+The stopword and verb lists are **dictionary files**, one word per line
+(`#` comments allowed), embedded into the binary from
+`internal/textvec/dict/`:
 
-Each term accumulates weight per occurrence; the vector is then normalized so
-its maximum weight is 1.0 and capped to the top terms.
+```text
+internal/textvec/dict/
+├── en/stopwords.txt   ├── en/verbs.txt
+├── de/stopwords.txt   ├── de/verbs.txt
+└── protect.txt        words that external lists must never remove
+```
 
-### Owner vector (`profile.buildInterests`, stored in `me.md`)
+All embedded lists are unioned into one drop list at startup. Three ways to
+extend or update it:
 
-| Source | Weight |
-|---|---|
-| Own bio | 5.0 |
-| Boosted content (reblogs — active endorsement) | 3.0 |
-| Own profile fields | 2.0 |
-| Bios of followed accounts | 2.0 / √max(1, number of follows) |
-| Own display name | 1.0 |
-| Own statuses | 1.0 |
+- **Inline**: `TEXT_EXTRA_STOPWORDS` (comma-separated words in `.env`).
+- **Override directory**: `TEXT_DICT_DIR` points to a directory whose `*.txt`
+  files (directly inside it, any names) are **appended** to the drop list at
+  startup — the "fed from external sources" path without rebuilding. Missing
+  or unreadable entries are skipped; config validates the directory itself.
+- **Update the embedded lists**: `make dict-update` runs
+  `scripts/dict-update.sh`, which downloads curated external lists
+  (checksum-pinned), removes everything in `dict/protect.txt` (real match
+  terms that aggressive lists would drop, e.g. `open`, `self`, `web`) and
+  merges the rest into the embedded stopword files. The script is
+  idempotent and never runs automatically — the owner runs it deliberately
+  and commits the result as a reviewable diff.
 
-The follow-bio weight is normalized by the square root of the follow count so
-a large follow list cannot drown out the own signals. Capped at
-`PROFILE_MAX_INTERESTS` terms (default 50).
+The library research behind this mechanism (and why no off-the-shelf Go
+NLP library is used) is documented in
+[docs/library-decision.md](library-decision.md).
 
-### User vector (`crawler.buildKeywords`, stored in `users/<acct>.md`)
+### Hashtags: used as-is, extracted via microformats
 
-| Source | Weight |
-|---|---|
-| Bio | 2.0 |
-| Profile fields | 1.0 |
-| Display name | 0.5 |
+Hashtags are **not** filtered through the word rules above: stopwords,
+verbs, short tokens and pure numbers do not apply to them. A hashtag is an
+explicit label chosen by the author, so it is used **as it is** (lowercased,
+trimmed, leading `#` removed) — `#go` stays `go` even though `go` is a verb,
+`#2024` stays `2024`.
 
-Capped at 50 terms (`maxKeywords`). Note: user toot **content** is currently
-not vectorized — statuses are fetched for hashtags, languages, activity and
-connection discovery only. Including it would cost zero extra requests and is
-a possible future improvement.
+Hashtag extraction from HTML is **microformats-aware**
+(`internal/crawler/microformats.go`, based on `golang.org/x/net/html`).
+Fediverse software marks up hashtags as anchor links with `rel="tag"` (the
+microformats category relation) and/or a `hashtag`/`u-tag`/`u-category`
+class; the tag name is read from the link text (e.g. `#<span>Zola</span>`),
+with the URL as fallback. All common URL styles are recognized:
 
-### Hashtag vectors (separate from content)
+- snac: `?t=<name>` (e.g. `https://home.example?t=opensource`),
+- Mastodon: `/tags/<name>`,
+- WordPress: `/tag/<name>`.
 
-Hashtags are **not** part of the content vectors. They are collected
-separately and matched as their own component (see below):
+The same parser supports the other microformats in use: **h-card** profile
+markup (`ProfileNote` scopes bio extraction to the `p-note`/`e-note` element
+so display names and avatars do not leak into bio text) and **e-content**
+toot markup (`StatusContent` extracts the content element, nested markup
+included). The Mastodon-compatible API returns these HTML fragments inside
+account notes, profile fields and status contents, so microformats support
+costs **no extra requests**. Microdata (itemscope/itemtype) is not emitted
+by the software seen so far and is intentionally not parsed.
 
-- Owner: tags of **own statuses only** (boosted accounts' tags are not the
-  owner's), counted by frequency, sorted by count descending, filtered,
-  capped at `PROFILE_MAX_INTERESTS`.
-- Users: tags of the fetched statuses, merged with existing tags.
-- The top 10 are displayed in the markdown profiles and on the website
-  profile pages, and the top 5 in the website user list (next to the
-  keywords column) — each linked to `https://<instance>/tags/<tag>`
-  (`model.TagURL`).
-- For matching, each tag is split at CamelCase and separator boundaries
-  (`AddTag`: `#OpenSource` → `open`, `source`), weighted 1.0 per tag and
-  normalized.
+## 2. Vector building — the 2x2 model
+
+Interest data is split into **two categories** (words, hashtags) and **two
+sections**:
+
+- **profile** — the self-description: bio, profile fields, display name, and
+  the hashtags linked inside that HTML.
+- **content** — the toots: own statuses **and boosts** (reblogs count as
+  content, for the owner and for users), their text and their tags.
+
+This gives four vectors per account, stored as markdown frontmatter:
+
+| Vector | `me.md` field | `users/<acct>.md` field |
+|---|---|---|
+| words · profile | `keywords` | `keywords` |
+| words · content | `content_keywords` | `content_keywords` |
+| hashtags · profile | `profile_tags` | `profile_tags` |
+| hashtags · content | `hashtags` | `hashtags` |
+
+Each word vector accumulates weight per occurrence and is then normalized so
+its maximum weight is 1.0 and capped to the top terms. Tag vectors are built
+with `AddTag`: each tag contributes its **whole lowercased form** as one
+term (`#OpenSource` → `opensource`, no camel-case splitting, no word
+filters), weighted 1.0 per tag and normalized.
+
+### Owner vectors (`profile.buildVectors`, stored in `me.md`)
+
+| Source | Vector | Weight |
+|---|---|---|
+| Own bio | words · profile | 5.0 |
+| Own profile fields | words · profile | 2.0 |
+| Own display name | words · profile | 1.0 |
+| Own statuses | words · content | 1.0 |
+| Boosted statuses (reblogs) | words · content | 1.0 |
+| Hashtag links in bio/field HTML | hashtags · profile | counted |
+| Tags of own and boosted statuses | hashtags · content | counted by frequency |
+
+Capped at `PROFILE_MAX_INTERESTS` terms (default 50). The bios of followed
+accounts are **not** vectorized — they are neither the owner's
+self-description nor their content; follows/followers still feed the network
+signal (section 4) and stub creation.
+
+### User vectors (`crawler.buildKeywords` / `mergeStatuses`, stored in
+`users/<acct>.md`)
+
+| Source | Vector | Weight |
+|---|---|---|
+| Bio | words · profile | 2.0 |
+| Profile fields | words · profile | 1.0 |
+| Display name | words · profile | 0.5 |
+| Statuses including reblogs | words · content | 1.0 |
+| Hashtag links in bio/field HTML | hashtags · profile | counted |
+| Tags of statuses including reblogs | hashtags · content | counted |
+
+Word vectors capped at 50 terms (`maxKeywords`). When a recrawl cannot fetch
+statuses, the previously stored content vectors are kept.
+
+The top 10 hashtags of each tag list are displayed in the markdown profiles
+and on the website profile pages, and the top 5 in the website user list —
+each linked to `https://<instance>/tags/<tag>` (`model.TagURL`).
 
 ## 3. Similarity
 
-Two cosine similarities are computed and mixed **50/50**:
+Four cosine similarities are computed and mixed with fixed weights:
 
 ```text
-content   = cosine(owner interest vector, user keyword vector)
-hashtags  = cosine(owner hashtag vector,  user hashtag vector)
-similarity = 0.5 · content + 0.5 · hashtags      (contentShare / hashtagShare)
+similarity = 0.36 · cosine(words · profile)
+           + 0.24 · cosine(words · content)
+           + 0.24 · cosine(hashtags · profile)
+           + 0.16 · cosine(hashtags · content)
 ```
+
+Derivation: the **categories** mix 0.6/0.4 (words win over hashtags), the
+**sections** mix 0.6/0.4 within each category (profile wins over content):
+
+```text
+wordsShare = 0.6, tagsShare = 0.4, profileShare = 0.6, contentShare = 0.4
+words·profile   = 0.6 · 0.6 = 0.36      hashtags·profile = 0.4 · 0.6 = 0.24
+words·content   = 0.6 · 0.4 = 0.24      hashtags·content = 0.4 · 0.4 = 0.16
+```
+
+All four are named constants in `internal/matching/matching.go`. Every
+candidate's `Result` carries a `model.Breakdown` with the four components
+(category, section, cosine, weight) and the total similarity.
 
 ## 4. Score (`matching.scoreUser`)
 
@@ -139,7 +221,7 @@ All weights are named constants in `internal/matching/matching.go`.
 - the owner themselves,
 - accounts the owner already follows,
 - accounts on blacklisted instances (`CRAWL_INSTANCE_BLACKLIST`),
-- profiles with no keywords **and** no bio **and** no hashtags.
+- profiles with all four interest vectors empty **and** no bio.
 
 Previously sent matches are excluded at selection time (`NextUnsent`), not
 during scoring, so `matches/latest.md` still shows them.
@@ -147,7 +229,14 @@ during scoring, so `matches/latest.md` still shows them.
 ## 6. Selection and daily notification
 
 - `match` writes the top `MATCH_TOP_N` (default 20) candidates to
-  `matches/latest.md` with score and reasons.
+  `matches/latest.md` with score and reasons. The file has **two levels**:
+  - a **summary table**: rank, user, score, total similarity, the words and
+    hashtags category subtotals, reasons, profile link;
+  - a **detail table per user**: the four components (category, section,
+    cosine, weight, contribution) plus the category subtotals and the total
+    similarity.
+- The website matches page shows the same detail tables per top candidate;
+  user pages show the four interest groups with their term weights.
 - `notify` picks the best-scored candidate that was never sent before. If its
   score is below `MATCH_MIN_SCORE` (default 0.10), nothing is sent ("a match
   per day **if possible**").
@@ -158,9 +247,9 @@ during scoring, so `matches/latest.md` still shows them.
 - Sent matches are recorded in `matches/<date>_<acct>.md` with `sent: true`.
 
 **Reasons** (human-readable explanation, max ~7): up to 3 shared interests,
-up to 2 shared hashtags (`shared hashtag: #tag`), mutual connection count,
-`follows you`, `active recently` (≤ 30 days), or the fallback
-`overlapping interests`.
+up to 2 shared hashtags (`shared hashtag: #tag`) — both looked up across
+**both sections** of owner and user — mutual connection count, `follows you`,
+`active recently` (≤ 30 days), or the fallback `overlapping interests`.
 
 ## 7. Tuning knobs (`.env`, reference `.env.example`)
 
@@ -170,28 +259,40 @@ up to 2 shared hashtags (`shared hashtag: #tag`), mutual connection count,
 | `MATCH_MIN_SCORE` | minimum score for the daily send |
 | `MATCH_TOP_N` | candidates written to `matches/latest.md` |
 | `PROFILE_MAX_INTERESTS` | cap of owner interest terms and owner hashtags |
-| `PROFILE_STATUSES_LIMIT` | own statuses fetched for the owner vector |
+| `PROFILE_STATUSES_LIMIT` | own statuses fetched for the owner vectors |
 | `PROFILE_CONNECTIONS_LIMIT` | follow/follower lists fetched for the owner |
 | `CRAWL_STATUSES_PER_USER` | statuses fetched per crawled user (first page) |
 | `TEXT_EXTRA_STOPWORDS` | additional words to drop during tokenization |
+| `TEXT_DICT_DIR` | directory whose `*.txt` files are appended to the drop list at startup |
 | `MATCH_HIGHLIGHT_SCORE` | score threshold for top-match highlighting on the website (display only) |
 | `CRAWL_INSTANCE_BLACKLIST` | domain suffixes excluded from crawling, matching and maps |
 
-The score weights themselves are code constants (see section 4), not env
-variables — changing them is a code change and requires updating this document.
+The score weights themselves are code constants (see sections 3 and 4), not
+env variables — changing them is a code change and requires updating this
+document.
 
 ## 8. Known limitations
 
 - **Verb filtering is list-based**, not real POS tagging. Unlisted verbs slip
-  through; ambiguous words lean verb. Mitigation: `TEXT_EXTRA_STOPWORDS`.
-  A real POS tagger could replace the lists later (most Go taggers are
-  English-only, which would not cover German content).
+  through; ambiguous words lean verb. Mitigation: `TEXT_EXTRA_STOPWORDS`,
+  `TEXT_DICT_DIR` and `make dict-update` (with `dict/protect.txt` guarding
+  real match terms). A real POS tagger could replace the lists later (most
+  Go taggers are English-only, which would not cover German content).
 - **URLs are fully ignored**: interests that appear only inside a link do not
   count. Words at sentence boundaries that coincide with an allowed TLD can be
   lost (mitigated by the TLD allowlist).
-- **Hex-color hashtags** (e.g. `#f40404`) pass the filters — they are
-  alphanumeric and thus look like ordinary tags, but rarely match anyone.
+- **Hex-color hashtags** (e.g. `#f40404`) are kept as-is like every tag —
+  they look like ordinary tags but rarely match anyone.
+- **Hashtag matching is exact-tag**: since tags are used as-is, `#OpenSource`
+  and `#open-source` are different terms and do not match each other (before
+  the as-is change, camel-case splitting merged such variants).
 - **snac and similar instances** expose no follow graph: the network signal is
   0 there and the owner follow list is empty, so content + hashtag similarity
   carries matching.
-- **User toot content is not vectorized** yet (see section 2).
+- **Boosts count fully as content** (owner and users): boosted text and tags
+  are not distinguished from own toots inside the content vectors.
+- **Upgrading from the pre-2x2 data**: an old `me.md` (with the former
+  `interests` field) loads with all four vectors empty, and matching refuses
+  to score ("run the profile command first"). Run `profile` once after
+  upgrading; user `content_keywords` / `profile_tags` populate as profiles
+  are recrawled.

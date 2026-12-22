@@ -65,31 +65,37 @@ type Link struct {
 }
 
 // User is a fediverse account profile, stored in users/<acct>.md.
+// Interest data is split into two categories (words, hashtags) and two
+// sections (profile = self-description, content = toots): Keywords and
+// ProfileTags describe the profile section, ContentKeywords and Hashtags
+// the content section.
 type User struct {
-	Type           string    `json:"type"                     yaml:"type"`
-	Acct           string    `json:"acct"                     yaml:"acct"`
-	Username       string    `json:"username"                 yaml:"username"`
-	Instance       string    `json:"instance"                 yaml:"instance"`
-	URL            string    `json:"url"                      yaml:"url"`
-	Avatar         string    `json:"avatar,omitempty"         yaml:"avatar,omitempty"`
-	DisplayName    string    `json:"display_name"             yaml:"display_name"`
-	Bio            string    `json:"bio"                      yaml:"bio"`
-	Fields         []Field   `json:"fields,omitempty"         yaml:"fields,omitempty"`
-	Hashtags       []string  `json:"hashtags,omitempty"       yaml:"hashtags,omitempty"`
-	Keywords       []Keyword `json:"keywords,omitempty"       yaml:"keywords,omitempty"`
-	FollowersCount int       `json:"followers_count"          yaml:"followers_count"`
-	FollowingCount int       `json:"following_count"          yaml:"following_count"`
-	StatusesCount  int       `json:"statuses_count"           yaml:"statuses_count"`
-	Bot            bool      `json:"bot"                      yaml:"bot"`
-	CreatedAt      string    `json:"created_at,omitempty"     yaml:"created_at,omitempty"`
-	LastStatusAt   string    `json:"last_status_at,omitempty" yaml:"last_status_at,omitempty"`
-	LastCrawled    string    `json:"last_crawled,omitempty"   yaml:"last_crawled,omitempty"`
-	FirstSeen      string    `json:"first_seen,omitempty"     yaml:"first_seen,omitempty"`
-	Stub           bool      `json:"stub,omitempty"           yaml:"stub,omitempty"`
-	Source         string    `json:"source,omitempty"         yaml:"source,omitempty"`
-	Following      []string  `json:"following,omitempty"      yaml:"following,omitempty"`
-	Followers      []string  `json:"followers,omitempty"      yaml:"followers,omitempty"`
-	Languages      []string  `json:"languages,omitempty"      yaml:"languages,omitempty"`
+	Type            string    `json:"type"                       yaml:"type"`
+	Acct            string    `json:"acct"                       yaml:"acct"`
+	Username        string    `json:"username"                   yaml:"username"`
+	Instance        string    `json:"instance"                   yaml:"instance"`
+	URL             string    `json:"url"                        yaml:"url"`
+	Avatar          string    `json:"avatar,omitempty"           yaml:"avatar,omitempty"`
+	DisplayName     string    `json:"display_name"               yaml:"display_name"`
+	Bio             string    `json:"bio"                        yaml:"bio"`
+	Fields          []Field   `json:"fields,omitempty"           yaml:"fields,omitempty"`
+	Hashtags        []string  `json:"hashtags,omitempty"         yaml:"hashtags,omitempty"`
+	Keywords        []Keyword `json:"keywords,omitempty"         yaml:"keywords,omitempty"`
+	ContentKeywords []Keyword `json:"content_keywords,omitempty" yaml:"content_keywords,omitempty"`
+	ProfileTags     []string  `json:"profile_tags,omitempty"     yaml:"profile_tags,omitempty"`
+	FollowersCount  int       `json:"followers_count"            yaml:"followers_count"`
+	FollowingCount  int       `json:"following_count"            yaml:"following_count"`
+	StatusesCount   int       `json:"statuses_count"             yaml:"statuses_count"`
+	Bot             bool      `json:"bot"                        yaml:"bot"`
+	CreatedAt       string    `json:"created_at,omitempty"       yaml:"created_at,omitempty"`
+	LastStatusAt    string    `json:"last_status_at,omitempty"   yaml:"last_status_at,omitempty"`
+	LastCrawled     string    `json:"last_crawled,omitempty"     yaml:"last_crawled,omitempty"`
+	FirstSeen       string    `json:"first_seen,omitempty"       yaml:"first_seen,omitempty"`
+	Stub            bool      `json:"stub,omitempty"             yaml:"stub,omitempty"`
+	Source          string    `json:"source,omitempty"           yaml:"source,omitempty"`
+	Following       []string  `json:"following,omitempty"        yaml:"following,omitempty"`
+	Followers       []string  `json:"followers,omitempty"        yaml:"followers,omitempty"`
+	Languages       []string  `json:"languages,omitempty"        yaml:"languages,omitempty"`
 }
 
 // Instance is a fediverse instance profile, stored in instances/<domain>.md.
@@ -113,24 +119,70 @@ type Instance struct {
 	Notes            string `json:"notes,omitempty"            yaml:"notes,omitempty"`
 }
 
-// Me is the profile of the account owner, stored in me.md.
+// Me is the profile of the account owner, stored in me.md. Like User, the
+// interest data is split into categories (words, hashtags) and sections
+// (profile = self-description, content = toots including boosts).
 type Me struct {
-	Type           string    `json:"type"                yaml:"type"`
-	Handle         string    `json:"handle"              yaml:"handle"`
-	Username       string    `json:"username"            yaml:"username"`
-	Instance       string    `json:"instance"            yaml:"instance"`
-	URL            string    `json:"url"                 yaml:"url"`
-	DisplayName    string    `json:"display_name"        yaml:"display_name"`
-	Bio            string    `json:"bio"                 yaml:"bio"`
-	Updated        string    `json:"updated"             yaml:"updated"`
-	FollowingCount int       `json:"following_count"     yaml:"following_count"`
-	FollowersCount int       `json:"followers_count"     yaml:"followers_count"`
-	Interests      []Keyword `json:"interests"           yaml:"interests"`
-	Following      []string  `json:"following,omitempty" yaml:"following,omitempty"`
-	Followers      []string  `json:"followers,omitempty" yaml:"followers,omitempty"`
-	Boosted        []string  `json:"boosted,omitempty"   yaml:"boosted,omitempty"`
-	Mentioned      []string  `json:"mentioned,omitempty" yaml:"mentioned,omitempty"`
-	Hashtags       []string  `json:"hashtags,omitempty"  yaml:"hashtags,omitempty"`
+	Type            string    `json:"type"                       yaml:"type"`
+	Handle          string    `json:"handle"                     yaml:"handle"`
+	Username        string    `json:"username"                   yaml:"username"`
+	Instance        string    `json:"instance"                   yaml:"instance"`
+	URL             string    `json:"url"                        yaml:"url"`
+	DisplayName     string    `json:"display_name"               yaml:"display_name"`
+	Bio             string    `json:"bio"                        yaml:"bio"`
+	Updated         string    `json:"updated"                    yaml:"updated"`
+	FollowingCount  int       `json:"following_count"            yaml:"following_count"`
+	FollowersCount  int       `json:"followers_count"            yaml:"followers_count"`
+	Keywords        []Keyword `json:"keywords,omitempty"         yaml:"keywords,omitempty"`
+	ContentKeywords []Keyword `json:"content_keywords,omitempty" yaml:"content_keywords,omitempty"`
+	Following       []string  `json:"following,omitempty"        yaml:"following,omitempty"`
+	Followers       []string  `json:"followers,omitempty"        yaml:"followers,omitempty"`
+	Boosted         []string  `json:"boosted,omitempty"          yaml:"boosted,omitempty"`
+	Mentioned       []string  `json:"mentioned,omitempty"        yaml:"mentioned,omitempty"`
+	Hashtags        []string  `json:"hashtags,omitempty"         yaml:"hashtags,omitempty"`
+	ProfileTags     []string  `json:"profile_tags,omitempty"     yaml:"profile_tags,omitempty"`
+}
+
+// Match category and section names used in Breakdown components.
+const (
+	CategoryWords    = "words"
+	CategoryHashtags = "hashtags"
+	SectionProfile   = "profile"
+	SectionContent   = "content"
+)
+
+// Component is one weighted similarity component of a match breakdown:
+// the cosine similarity of one category/section vector pair and the weight
+// it carries in the total similarity.
+type Component struct {
+	Category string  `json:"category" yaml:"category"`
+	Section  string  `json:"section"  yaml:"section"`
+	Cosine   float64 `json:"cosine"   yaml:"cosine"`
+	Weight   float64 `json:"weight"   yaml:"weight"`
+}
+
+// Contribution returns the weighted share of this component in the total
+// similarity (Cosine * Weight).
+func (c Component) Contribution() float64 {
+	return c.Cosine * c.Weight
+}
+
+// Breakdown is the per-component similarity detail of a match: four
+// components (words/hashtags x profile/content) and the total similarity.
+type Breakdown struct {
+	Components []Component `json:"components,omitempty" yaml:"components,omitempty"`
+	Similarity float64     `json:"similarity"           yaml:"similarity"`
+}
+
+// CategorySubtotal sums the contributions of all components of one category.
+func (b Breakdown) CategorySubtotal(category string) float64 {
+	total := 0.0
+	for _, component := range b.Components {
+		if component.Category == category {
+			total += component.Contribution()
+		}
+	}
+	return total
 }
 
 // Match is a single sent match record, stored in matches/.

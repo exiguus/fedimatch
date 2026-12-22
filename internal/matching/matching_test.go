@@ -2,6 +2,7 @@ package matching_test
 
 import (
 	"log/slog"
+	"math"
 	"os"
 	"strings"
 	"testing"
@@ -45,7 +46,7 @@ func testConfig() config.Config {
 			Languages: []string{"en", "de"}, MinScore: testMinScore, TopN: testTopN,
 			HighlightMinScore: 0,
 		},
-		Text:     config.TextConfig{ExtraStopwords: nil},
+		Text:     config.TextConfig{ExtraStopwords: nil, DictDir: ""},
 		Telegram: config.TelegramConfig{Token: "", ChatID: ""},
 	}
 }
@@ -53,17 +54,22 @@ func testConfig() config.Config {
 // testUser returns a user with all fields initialized (exhaustruct).
 func testUser(acct string) model.User {
 	return model.User{
-		Type:           model.TypeUser,
-		Acct:           acct,
-		Username:       model.UsernameOf(acct),
-		Instance:       model.DomainOf(acct, ""),
-		URL:            model.ProfileURL(acct),
-		Avatar:         "",
-		DisplayName:    "Test User",
-		Bio:            "go and photography",
-		Fields:         nil,
-		Hashtags:       []string{"go"},
-		Keywords:       []model.Keyword{{Term: "go", Weight: 0.9}, {Term: "photography", Weight: 0.7}},
+		Type:        model.TypeUser,
+		Acct:        acct,
+		Username:    model.UsernameOf(acct),
+		Instance:    model.DomainOf(acct, ""),
+		URL:         model.ProfileURL(acct),
+		Avatar:      "",
+		DisplayName: "Test User",
+		Bio:         "go and photography",
+		Fields:      nil,
+		Hashtags:    []string{"go"},
+		Keywords:    []model.Keyword{{Term: "go", Weight: 0.9}, {Term: "photography", Weight: 0.7}},
+		ContentKeywords: []model.Keyword{
+			{Term: "go", Weight: 0.6},
+			{Term: "photography", Weight: 0.4},
+		},
+		ProfileTags:    []string{"photography"},
 		FollowersCount: 100,
 		FollowingCount: 50,
 		StatusesCount:  300,
@@ -93,15 +99,19 @@ func testOwner() model.Me {
 		Updated:        "2026-02-05T12:00:00Z",
 		FollowingCount: 1,
 		FollowersCount: 1,
-		Interests: []model.Keyword{
+		Keywords: []model.Keyword{
 			{Term: "go", Weight: 1.0},
 			{Term: "photography", Weight: 0.8},
 		},
-		Following: []string{"alice@mas.example"},
-		Followers: []string{"fan@mas.example"},
-		Boosted:   nil,
-		Mentioned: nil,
-		Hashtags:  []string{"go"},
+		ContentKeywords: []model.Keyword{
+			{Term: "go", Weight: 0.5},
+		},
+		ProfileTags: []string{"photography"},
+		Following:   []string{"alice@mas.example"},
+		Followers:   []string{"fan@mas.example"},
+		Boosted:     nil,
+		Mentioned:   nil,
+		Hashtags:    []string{"go"},
 	}
 }
 
@@ -137,6 +147,8 @@ func TestScoreAllOrderingAndExclusions(t *testing.T) {
 	empty.Bio = ""
 	empty.Hashtags = nil
 	empty.Keywords = nil
+	empty.ContentKeywords = nil
+	empty.ProfileTags = nil
 	foreignLang := testUser("jp@mas.example")
 	foreignLang.Languages = []string{"ja"}
 
@@ -225,6 +237,12 @@ func TestWriteLatest(t *testing.T) {
 	if !strings.Contains(content, "bob@mas.example") || !strings.Contains(content, "| # | User |") {
 		t.Errorf("unexpected latest.md content:\n%s", content)
 	}
+	if !strings.Contains(content, "| Category | Section | Cosine | Weight | Contribution |") {
+		t.Errorf("expected component detail table in latest.md:\n%s", content)
+	}
+	if !strings.Contains(content, "words total") || !strings.Contains(content, "hashtags total") {
+		t.Errorf("expected category subtotals in latest.md:\n%s", content)
+	}
 }
 
 func TestScoreAllHashtagReasons(t *testing.T) {
@@ -247,5 +265,66 @@ func TestScoreAllHashtagReasons(t *testing.T) {
 	}
 	if !found {
 		t.Errorf("expected shared hashtag reason, got %v", results[0].Reasons)
+	}
+}
+
+func TestScoreAllBreakdown(t *testing.T) {
+	t.Parallel()
+	user := testUser("bob@mas.example")
+	store := setupStore(t, user)
+	results, err := newTestScorer(store).ScoreAll()
+	if err != nil {
+		t.Fatalf("ScoreAll failed: %v", err)
+	}
+	if len(results) != 1 {
+		t.Fatalf("expected 1 result, got %d", len(results))
+	}
+	breakdown := results[0].Breakdown
+	if len(breakdown.Components) != 4 {
+		t.Fatalf("expected 4 components, got %d", len(breakdown.Components))
+	}
+	wantWeights := []float64{0.36, 0.24, 0.24, 0.16}
+	wantCategories := []string{
+		model.CategoryWords, model.CategoryWords, model.CategoryHashtags, model.CategoryHashtags,
+	}
+	wantSections := []string{
+		model.SectionProfile, model.SectionContent, model.SectionProfile, model.SectionContent,
+	}
+	total := 0.0
+	for idx, component := range breakdown.Components {
+		if component.Weight != wantWeights[idx] {
+			t.Errorf("component %d: expected weight %v, got %v", idx, wantWeights[idx], component.Weight)
+		}
+		if component.Category != wantCategories[idx] || component.Section != wantSections[idx] {
+			t.Errorf("component %d: unexpected category/section %s/%s",
+				idx, component.Category, component.Section)
+		}
+		total += component.Contribution()
+	}
+	if math.Abs(total-breakdown.Similarity) > 1e-9 {
+		t.Errorf("similarity %v does not match component sum %v", breakdown.Similarity, total)
+	}
+	if breakdown.Similarity <= 0 {
+		t.Errorf("expected positive similarity for overlapping vectors")
+	}
+	if breakdown.CategorySubtotal(model.CategoryWords) <= 0 ||
+		breakdown.CategorySubtotal(model.CategoryHashtags) <= 0 {
+		t.Errorf("expected positive category subtotals: %+v", breakdown)
+	}
+}
+
+func TestScoreAllWithoutVectors(t *testing.T) {
+	t.Parallel()
+	store := storage.NewWithClock(t.TempDir(), fixedNow)
+	owner := testOwner()
+	owner.Keywords = nil
+	owner.ContentKeywords = nil
+	owner.ProfileTags = nil
+	owner.Hashtags = nil
+	if err := store.SaveMe(&owner, "# Me\n"); err != nil {
+		t.Fatalf("SaveMe failed: %v", err)
+	}
+	if _, err := newTestScorer(store).ScoreAll(); err == nil {
+		t.Fatalf("expected error when the owner profile has no interest vectors")
 	}
 }

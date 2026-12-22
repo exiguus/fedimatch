@@ -39,17 +39,50 @@ const (
 	qualitySubscores      = 4
 	reasonsExtraSlots     = 2
 
-	// contentShare and hashtagShare split the similarity component 50/50:
-	// half content-keyword cosine, half hashtag cosine.
-	contentShare = 0.5
-	hashtagShare = 0.5
+	// The similarity mixes two categories (words, hashtags) and two sections
+	// (profile = self-description, content = toots). Categories are mixed
+	// 0.6/0.4 (words win), sections 0.6/0.4 within each category (profile
+	// wins), giving the four component weights below.
+	wordsShare   = 0.6
+	tagsShare    = 0.4
+	profileShare = 0.6
+	contentShare = 0.4
+
+	weightWordsProfile = wordsShare * profileShare // 0.36
+	weightWordsContent = wordsShare * contentShare // 0.24
+	weightTagsProfile  = tagsShare * profileShare  // 0.24
+	weightTagsContent  = tagsShare * contentShare  // 0.16
 )
 
-// Result is a scored match candidate with human-readable reasons.
+// Result is a scored match candidate with human-readable reasons and the
+// per-component similarity breakdown.
 type Result struct {
-	User    *model.User
-	Score   float64
-	Reasons []string
+	User      *model.User
+	Score     float64
+	Reasons   []string
+	Breakdown model.Breakdown
+}
+
+// ownerVectors bundles the four owner interest vectors of the 2x2 model
+// (categories words/hashtags x sections profile/content).
+type ownerVectors struct {
+	wordsProfile textvec.Vector
+	wordsContent textvec.Vector
+	tagsProfile  textvec.Vector
+	tagsContent  textvec.Vector
+}
+
+// ownerContext bundles the owner-side data used to score and explain
+// matches: the interest vectors, the flattened term/tag lookup sets and the
+// network sets.
+type ownerContext struct {
+	vectors   ownerVectors
+	wordSet   map[string]bool
+	tagSet    map[string]bool
+	network   map[string]bool
+	followers map[string]bool
+	acct      string
+	following map[string]bool
 }
 
 // latestDoc is the frontmatter of the matches/latest.md file.
@@ -76,7 +109,7 @@ func NewScorer(cfg config.Config, store *storage.Store, logger *slog.Logger) *Sc
 		store:       store,
 		logger:      logger,
 		now:         time.Now,
-		builder:     textvec.NewBuilderWithExtra(cfg.Text.ExtraStopwords),
+		builder:     textvec.NewBuilderWithExtraDir(cfg.Text.ExtraStopwords, cfg.Text.DictDir),
 		blacklisted: cfg.Crawl.Blacklisted,
 	}
 }
@@ -103,20 +136,31 @@ func (s *Scorer) ScoreAll() ([]Result, error) {
 		return nil, fmt.Errorf("list users: %w", err)
 	}
 
-	myAcct := strings.TrimPrefix(owner.Handle, "@")
-	myFollowing := stringSet(owner.Following)
-	myNetwork := stringSet(append(append([]string{}, owner.Following...), owner.Followers...))
-	myFollowers := stringSet(owner.Followers)
-	ownerVec := textvec.VectorOf(owner.Interests)
-	ownerTagVec := s.tagVector(owner.Hashtags)
-	ownerTagSet := stringSet(lowerAll(owner.Hashtags))
+	ownerCtx := ownerContext{
+		vectors: ownerVectors{
+			wordsProfile: textvec.VectorOf(owner.Keywords),
+			wordsContent: textvec.VectorOf(owner.ContentKeywords),
+			tagsProfile:  s.tagVector(owner.ProfileTags),
+			tagsContent:  s.tagVector(owner.Hashtags),
+		},
+		wordSet:   stringSet(termNames(owner.Keywords, owner.ContentKeywords)),
+		tagSet:    stringSet(lowerAll(append(append([]string{}, owner.ProfileTags...), owner.Hashtags...))),
+		network:   stringSet(append(append([]string{}, owner.Following...), owner.Followers...)),
+		followers: stringSet(owner.Followers),
+		acct:      strings.TrimPrefix(owner.Handle, "@"),
+		following: stringSet(owner.Following),
+	}
+	if len(ownerCtx.vectors.wordsProfile) == 0 && len(ownerCtx.vectors.wordsContent) == 0 &&
+		len(ownerCtx.vectors.tagsProfile) == 0 && len(ownerCtx.vectors.tagsContent) == 0 {
+		return nil, errors.New("owner profile has no interest vectors, run the profile command first")
+	}
 
 	results := make([]Result, 0, len(users))
 	for _, user := range users {
-		if !s.eligible(user, myAcct, myFollowing) {
+		if !s.eligible(user, ownerCtx) {
 			continue
 		}
-		results = append(results, s.scoreUser(user, ownerVec, ownerTagVec, ownerTagSet, myNetwork, myFollowers))
+		results = append(results, s.scoreUser(user, ownerCtx))
 	}
 	sort.Slice(results, func(first, second int) bool {
 		if results[first].Score == results[second].Score {
@@ -128,41 +172,65 @@ func (s *Scorer) ScoreAll() ([]Result, error) {
 }
 
 // eligible reports whether a user may be matched at all.
-func (s *Scorer) eligible(user *model.User, myAcct string, myFollowing map[string]bool) bool {
+func (s *Scorer) eligible(user *model.User, ownerCtx ownerContext) bool {
 	if user.Stub || user.Bot {
 		return false
 	}
 	if s.blacklisted != nil && s.blacklisted(user.Instance) {
 		return false
 	}
-	if user.Acct == myAcct {
+	if user.Acct == ownerCtx.acct {
 		return false
 	}
-	if myFollowing[user.Acct] {
+	if ownerCtx.following[user.Acct] {
 		return false
 	}
-	if len(user.Keywords) == 0 && user.Bio == "" && len(user.Hashtags) == 0 {
+	if len(user.Keywords) == 0 && len(user.ContentKeywords) == 0 &&
+		len(user.ProfileTags) == 0 && len(user.Hashtags) == 0 && user.Bio == "" {
 		return false
 	}
 	return true
 }
 
-// scoreUser computes the weighted score and reasons for one user. The
-// similarity component is split 50/50 between content keywords and hashtags.
-func (s *Scorer) scoreUser(
-	user *model.User,
-	ownerVec, ownerTagVec textvec.Vector,
-	ownerTagSet, myNetwork, myFollowers map[string]bool,
-) Result {
-	userVec := textvec.VectorOf(user.Keywords)
-	content := textvec.Cosine(ownerVec, userVec)
-	hashtags := textvec.Cosine(ownerTagVec, s.tagVector(user.Hashtags))
-	similarity := contentShare*content + hashtagShare*hashtags
-	network := jaccard(myNetwork, stringSet(append(append([]string{}, user.Following...), user.Followers...)))
+// scoreUser computes the weighted score, the four-component similarity
+// breakdown and the reasons for one user.
+func (s *Scorer) scoreUser(user *model.User, ownerCtx ownerContext) Result {
+	components := []model.Component{
+		{
+			Category: model.CategoryWords,
+			Section:  model.SectionProfile,
+			Cosine:   textvec.Cosine(ownerCtx.vectors.wordsProfile, textvec.VectorOf(user.Keywords)),
+			Weight:   weightWordsProfile,
+		},
+		{
+			Category: model.CategoryWords,
+			Section:  model.SectionContent,
+			Cosine:   textvec.Cosine(ownerCtx.vectors.wordsContent, textvec.VectorOf(user.ContentKeywords)),
+			Weight:   weightWordsContent,
+		},
+		{
+			Category: model.CategoryHashtags,
+			Section:  model.SectionProfile,
+			Cosine:   textvec.Cosine(ownerCtx.vectors.tagsProfile, s.tagVector(user.ProfileTags)),
+			Weight:   weightTagsProfile,
+		},
+		{
+			Category: model.CategoryHashtags,
+			Section:  model.SectionContent,
+			Cosine:   textvec.Cosine(ownerCtx.vectors.tagsContent, s.tagVector(user.Hashtags)),
+			Weight:   weightTagsContent,
+		},
+	}
+	similarity := 0.0
+	for _, component := range components {
+		similarity += component.Contribution()
+	}
+	network := jaccard(ownerCtx.network,
+		stringSet(append(append([]string{}, user.Following...), user.Followers...)))
 	quality := s.qualityScore(user)
 
 	score := weightContent*similarity + weightNetwork*network + weightQuality*quality
-	if myFollowers[user.Acct] {
+	if ownerCtx.followers[user.Acct] {
 		score += followerBonus
 	}
 	if !s.languageMatches(user) {
@@ -172,14 +240,16 @@ func (s *Scorer) scoreUser(
 		score = maxScore
 	}
 	return Result{
-		User:    user,
-		Score:   score,
-		Reasons: s.reasonsFor(user, ownerVec, ownerTagSet, myNetwork, myFollowers, content),
+		User:      user,
+		Score:     score,
+		Reasons:   s.reasonsFor(user, ownerCtx, similarity),
+		Breakdown: model.Breakdown{Components: components, Similarity: similarity},
 	}
 }
 
 // tagVector builds a normalized vector from hashtags; each tag contributes
-// its camel-split parts with equal weight.
+// its whole lowercased form with equal weight. Tags are used as-is, without
+// the word filters (stopwords, verbs) that apply to content words.
 func (s *Scorer) tagVector(hashtags []string) textvec.Vector {
 	vec := textvec.Vector{}
 	for _, tag := range hashtags {
@@ -252,48 +322,71 @@ func (s *Scorer) activityScore(user *model.User) float64 {
 	}
 }
 
-// reasonsFor builds the human-readable explanation of a match.
-func (s *Scorer) reasonsFor(
-	user *model.User,
-	ownerVec textvec.Vector,
-	ownerTagSet, myNetwork, myFollowers map[string]bool,
-	content float64,
-) []string {
+// reasonsFor builds the human-readable explanation of a match. Shared
+// interests and hashtags are looked up in both sections (profile and
+// content) of the owner and the user.
+func (s *Scorer) reasonsFor(user *model.User, ownerCtx ownerContext, similarity float64) []string {
 	reasons := make([]string, 0, reasonsTopTerms+reasonsTopHashtags+reasonsExtraSlots)
+	words := make([]model.Keyword, 0, len(user.Keywords)+len(user.ContentKeywords))
+	words = append(words, user.Keywords...)
+	words = append(words, user.ContentKeywords...)
 	shared := 0
-	for _, keyword := range user.Keywords {
+	seen := make(map[string]bool, len(words))
+	for _, keyword := range words {
 		if shared >= reasonsTopTerms {
 			break
 		}
-		if _, ok := ownerVec[keyword.Term]; ok {
+		if seen[keyword.Term] {
+			continue
+		}
+		if ownerCtx.wordSet[keyword.Term] {
 			reasons = append(reasons, "shared interest: "+keyword.Term)
+			seen[keyword.Term] = true
 			shared++
 		}
 	}
+	tags := make([]string, 0, len(user.ProfileTags)+len(user.Hashtags))
+	tags = append(tags, user.ProfileTags...)
+	tags = append(tags, user.Hashtags...)
 	sharedTags := 0
-	for _, tag := range user.Hashtags {
+	for _, tag := range tags {
 		if sharedTags >= reasonsTopHashtags {
 			break
 		}
-		if ownerTagSet[strings.ToLower(tag)] {
+		if seen["#"+tag] {
+			continue
+		}
+		if ownerCtx.tagSet[strings.ToLower(tag)] {
 			reasons = append(reasons, "shared hashtag: #"+tag)
+			seen["#"+tag] = true
 			sharedTags++
 		}
 	}
-	mutual := mutualCount(myNetwork, user)
+	mutual := mutualCount(ownerCtx.network, user)
 	if mutual > 0 {
 		reasons = append(reasons, fmt.Sprintf("%d mutual connections", mutual))
 	}
-	if myFollowers[user.Acct] {
+	if ownerCtx.followers[user.Acct] {
 		reasons = append(reasons, "follows you")
 	}
 	if last, ok := parseTime(user.LastStatusAt); ok && s.now().Sub(last).Hours() <= recentActiveDays*hoursPerDay {
 		reasons = append(reasons, "active recently")
 	}
-	if len(reasons) == 0 && content > 0 {
+	if len(reasons) == 0 && similarity > 0 {
 		reasons = append(reasons, "overlapping interests")
 	}
 	return reasons
+}
+
+// termNames returns the terms of one or more keyword lists.
+func termNames(lists ...[]model.Keyword) []string {
+	var names []string
+	for _, list := range lists {
+		for _, keyword := range list {
+			names = append(names, keyword.Term)
+		}
+	}
+	return names
 }
 
 // mutualCount counts connections the user shares with the owner's network.
@@ -307,7 +400,10 @@ func mutualCount(myNetwork map[string]bool, user *model.User) int {
 	return count
 }
 
-// WriteLatest writes the top-N results to matches/latest.md.
+// WriteLatest writes the top-N results to matches/latest.md: a summary
+// table with the per-category subtotals (words, hashtags) and, per user, a
+// detail table of the four similarity components (category x section) with
+// cosine, weight and contribution.
 func (s *Scorer) WriteLatest(results []Result) error {
 	topN := s.match.TopN
 	if topN > len(results) {
@@ -320,13 +416,9 @@ func (s *Scorer) WriteLatest(results []Result) error {
 	}
 	var body strings.Builder
 	body.WriteString("# Latest matches\n\n")
-	body.WriteString("| # | User | Score | Reasons | Profile |\n")
-	body.WriteString("|---|------|-------|---------|---------|\n")
+	writeSummaryTable(&body, results[:topN])
 	for idx := range topN {
-		result := results[idx]
-		fmt.Fprintf(&body, "| %d | [%s](../users/%s.md) | %.3f | %s | %s |\n",
-			idx+1, result.User.Acct, storage.SanitizeName(result.User.Acct), result.Score,
-			strings.Join(result.Reasons, "; "), result.User.URL)
+		writeDetailTable(&body, results[idx])
 	}
 	if err := s.store.WriteMarkdown(s.store.LatestMatchesPath(), doc, body.String()); err != nil {
 		return fmt.Errorf("write latest matches: %w", err)
@@ -334,12 +426,46 @@ func (s *Scorer) WriteLatest(results []Result) error {
 	return nil
 }
 
+// writeSummaryTable appends the main table: one row per candidate with
+// score, total similarity and the words/hashtags category subtotals.
+func writeSummaryTable(body *strings.Builder, results []Result) {
+	body.WriteString("| # | User | Score | Similarity | Words | Hashtags | Reasons | Profile |\n")
+	body.WriteString("|---|------|-------|------------|-------|----------|---------|---------|\n")
+	for idx, result := range results {
+		fmt.Fprintf(body, "| %d | [%s](../users/%s.md) | %.3f | %.3f | %.3f | %.3f | %s | %s |\n",
+			idx+1, result.User.Acct, storage.SanitizeName(result.User.Acct), result.Score,
+			result.Breakdown.Similarity,
+			result.Breakdown.CategorySubtotal(model.CategoryWords),
+			result.Breakdown.CategorySubtotal(model.CategoryHashtags),
+			strings.Join(result.Reasons, "; "), result.User.URL)
+	}
+}
+
+// writeDetailTable appends the per-component similarity breakdown of one
+// candidate: the four category/section components with cosine, weight and
+// contribution, then the category subtotals and the total similarity.
+func writeDetailTable(body *strings.Builder, result Result) {
+	fmt.Fprintf(body, "\n## %s\n\n", result.User.Acct)
+	body.WriteString("| Category | Section | Cosine | Weight | Contribution |\n")
+	body.WriteString("|----------|---------|--------|--------|--------------|\n")
+	for _, component := range result.Breakdown.Components {
+		fmt.Fprintf(body, "| %s | %s | %.3f | %.2f | %.3f |\n",
+			component.Category, component.Section, component.Cosine, component.Weight, component.Contribution())
+	}
+	fmt.Fprintf(body, "| **words total** | | | | **%.3f** |\n",
+		result.Breakdown.CategorySubtotal(model.CategoryWords))
+	fmt.Fprintf(body, "| **hashtags total** | | | | **%.3f** |\n",
+		result.Breakdown.CategorySubtotal(model.CategoryHashtags))
+	fmt.Fprintf(body, "| **similarity total** | | | | **%.3f** |\n", result.Breakdown.Similarity)
+}
+
 // NextUnsent returns the best-scored result that was not sent before. The
 // boolean reports whether such a result exists.
 func (s *Scorer) NextUnsent(results []Result) (Result, bool, error) {
 	history, err := s.store.ListMatchHistory()
 	if err != nil {
-		return Result{User: nil, Score: 0, Reasons: nil}, false, fmt.Errorf("list match history: %w", err)
+		return Result{User: nil, Score: 0, Reasons: nil, Breakdown: model.Breakdown{Components: nil, Similarity: 0}},
+			false, fmt.Errorf("list match history: %w", err)
 	}
 	sent := make(map[string]bool, len(history))
 	for _, match := range history {
@@ -352,7 +478,10 @@ func (s *Scorer) NextUnsent(results []Result) (Result, bool, error) {
 			return results[idx], true, nil
 		}
 	}
-	return Result{User: nil, Score: 0, Reasons: nil}, false, nil
+	return Result{
+		User: nil, Score: 0, Reasons: nil,
+		Breakdown: model.Breakdown{Components: nil, Similarity: 0},
+	}, false, nil
 }
 
 // stringSet builds a lookup set from a slice of strings.

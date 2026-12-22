@@ -49,8 +49,10 @@ robots.txt, uses delays and hard request limits, and never paginates.</p>
 <p><strong>{{ .Owner.DisplayName }}</strong> ·
 <a href="{{ .Owner.URL }}">{{ .Owner.Handle }}</a></p>
 {{ if .OwnerBio }}<div class="bio">{{ .OwnerBio }}</div>{{ end }}
-{{ if .Owner.Interests }}<p>Interests:
-{{ range .Owner.Interests }}<span class="tag">{{ .Term }}</span> {{ end }}</p>{{ end }}
+{{ if .Owner.Keywords }}<p>Interests (profile):
+{{ range .Owner.Keywords }}<span class="tag">{{ .Term }}</span> {{ end }}</p>{{ end }}
+{{ if .Owner.ContentKeywords }}<p>Interests (toots):
+{{ range .Owner.ContentKeywords }}<span class="tag">{{ .Term }}</span> {{ end }}</p>{{ end }}
 <p>Following: {{ .Owner.FollowingCount }} · Followers: {{ .Owner.FollowersCount }}
 · updated: {{ .Owner.Updated }}</p>
 </section>
@@ -85,7 +87,8 @@ robots.txt, uses delays and hard request limits, and never paginates.</p>
 {{ else }}<p>No scored candidates yet.</p>{{ end }}{{ end }}
 {{ define "userlist" }}{{ template "head" . }}
 <h1>Users</h1>
-<p>{{ len .Users }} profiles, sorted by account.</p>
+<p>{{ .CrawledCount }} of {{ len .Users }} profiles fully crawled (rest are stubs),
+sorted by account.</p>
 <table>
 <tr><th>User</th><th>Instance</th><th>Score</th><th>Keywords</th><th>Hashtags</th><th>Flags</th></tr>
 {{ range .Users }}
@@ -114,9 +117,13 @@ robots.txt, uses delays and hard request limits, and never paginates.</p>
 {{ range .User.Fields }}<tr><th>{{ .Name }}</th><td>{{ .Value }}</td></tr>{{ end }}
 </table>
 {{ end }}
-{{ if .User.Keywords }}<p>Keywords:</p>
-<ul class="taglist">{{ range .User.Keywords }}<li><span class="tag">{{ .Term }}</span></li>{{ end }}</ul>{{ end }}
-{{ if .Tags }}<p>Hashtags:</p>
+{{ if .User.Keywords }}<p>Interests (profile):</p>
+<ul class="taglist">{{ range .User.Keywords }}<li><span class="tag">{{ .Term }}</span> {{ printf "%.2f" .Weight }}</li>{{ end }}</ul>{{ end }}
+{{ if .User.ContentKeywords }}<p>Interests (toots):</p>
+<ul class="taglist">{{ range .User.ContentKeywords }}<li><span class="tag">{{ .Term }}</span> {{ printf "%.2f" .Weight }}</li>{{ end }}</ul>{{ end }}
+{{ if .ProfileTags }}<p>Profile hashtags:</p>
+<ul class="taglist">{{ range .ProfileTags }}<li><a class="tag" href="{{ .URL }}">#{{ .Name }}</a></li>{{ end }}</ul>{{ end }}
+{{ if .Tags }}<p>Hashtags (toots):</p>
 <ul class="taglist">{{ range .Tags }}<li><a class="tag" href="{{ .URL }}">#{{ .Name }}</a></li>{{ end }}</ul>{{ end }}
 <p>Followers: {{ .User.FollowersCount }} · Following: {{ .User.FollowingCount }}
 · Statuses: {{ .User.StatusesCount }}{{ if .User.Bot }} · <strong>bot</strong>{{ end }}</p>
@@ -142,7 +149,8 @@ robots.txt, uses delays and hard request limits, and never paginates.</p>
 {{ end }}{{ end }}
 {{ define "instancelist" }}{{ template "head" . }}
 <h1>Instances</h1>
-<p>{{ len .Instances }} discovered instances, sorted by domain.</p>
+<p>{{ .CrawledCount }} of {{ len .Instances }} instances crawled (rest only discovered),
+sorted by domain.</p>
 <table>
 <tr><th>Instance</th><th>Software</th><th>Users found</th><th>Profiles</th><th>Status</th><th>Links</th></tr>
 {{ range .Instances }}
@@ -246,7 +254,25 @@ mermaid.run({ querySelector: '.mermaid' });
 {{ else }}<p>No matches sent yet.</p>{{ end }}
 <h2>Current top candidates</h2>
 {{ template "scoretable" .Top }}
+{{ template "matchdetail" .Top }}
 {{ template "foot" . }}{{ end }}
+{{ define "matchdetail" }}{{ range . }}{{ if .Components }}
+<h3>{{ .Name }} <small>{{ .Acct }}</small></h3>
+<p>Score {{ printf "%.3f" .Score }} · similarity {{ printf "%.3f" .Similarity }}
+· words total {{ printf "%.3f" .Words }} · hashtags total {{ printf "%.3f" .Tags }}</p>
+<table>
+<tr><th>Category</th><th>Section</th><th>Cosine</th><th>Weight</th><th>Contribution</th></tr>
+{{ range .Components }}
+<tr>
+<td>{{ .Category }}</td>
+<td>{{ .Section }}</td>
+<td>{{ printf "%.3f" .Cosine }}</td>
+<td>{{ printf "%.2f" .Weight }}</td>
+<td>{{ printf "%.3f" .Contribution }}</td>
+</tr>
+{{ end }}
+</table>
+{{ end }}{{ end }}{{ end }}
 `
 
 // styleCSS is the stylesheet shared by all generated pages.

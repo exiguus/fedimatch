@@ -55,7 +55,7 @@ func testConfig(dataDir string) config.Config {
 			TopN:              1,
 			HighlightMinScore: 0,
 		},
-		Text: config.TextConfig{ExtraStopwords: nil},
+		Text: config.TextConfig{ExtraStopwords: nil, DictDir: ""},
 		Telegram: config.TelegramConfig{
 			Token:  "",
 			ChatID: "",

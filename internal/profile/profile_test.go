@@ -49,7 +49,7 @@ func testConfig(handle string) config.Config {
 		Match: config.MatchConfig{
 			Languages: nil, MinScore: 0, TopN: 0, HighlightMinScore: 0,
 		},
-		Text:     config.TextConfig{ExtraStopwords: nil},
+		Text:     config.TextConfig{ExtraStopwords: nil, DictDir: ""},
 		Telegram: config.TelegramConfig{Token: "", ChatID: ""},
 	}
 }
@@ -151,11 +151,14 @@ func TestProfileRun(t *testing.T) {
 	if owner.FollowingCount != 2 || owner.FollowersCount != 7 {
 		t.Errorf("unexpected counts: %+v", owner)
 	}
-	if len(owner.Interests) == 0 {
-		t.Errorf("expected interests")
+	if len(owner.Keywords) == 0 {
+		t.Errorf("expected profile interests")
 	}
-	assertInterest(t, owner.Interests, "golang")
-	assertInterest(t, owner.Interests, "photography")
+	assertInterest(t, owner.Keywords, "golang")
+	assertInterest(t, owner.Keywords, "photography")
+	if len(owner.ContentKeywords) == 0 {
+		t.Errorf("expected content interests")
+	}
 	if len(owner.Following) != 1 || owner.Following[0] != "alice@remote.example" {
 		t.Errorf("unexpected following list: %v", owner.Following)
 	}
@@ -192,12 +195,11 @@ func assertStatusDiscovery(t *testing.T, store *storage.Store, owner *model.Me) 
 	if len(owner.Mentioned) != 1 || owner.Mentioned[0] != "carol@mention.example" {
 		t.Errorf("unexpected mentioned list: %v", owner.Mentioned)
 	}
-	// Own status tags are collected as hashtags; the boosted account's tags
-	// are not the owner's hashtags.
-	if len(owner.Hashtags) != 1 || owner.Hashtags[0] != "golang" {
+	// Own and boosted status tags are collected as content hashtags.
+	if len(owner.Hashtags) != 2 || owner.Hashtags[0] != "golang" || owner.Hashtags[1] != "space" {
 		t.Errorf("unexpected hashtags: %v", owner.Hashtags)
 	}
-	assertInterest(t, owner.Interests, "astrophotography")
+	assertInterest(t, owner.ContentKeywords, "astrophotography")
 
 	boostStub, _, err := store.LoadUser("bob@boost.example")
 	if err != nil {

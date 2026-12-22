@@ -1,4 +1,4 @@
-.PHONY: all lint test build docker secrets-scan run data-dir docker-run docker-run-direct pipeline notify profile
+.PHONY: all lint test build docker secrets-scan run data-dir docker-run docker-run-direct pipeline notify profile dict-update
 
 # Default: run lint, tests, secret scan and build
 all: lint test secrets-scan build
@@ -58,3 +58,8 @@ profile:
 # Run the locally-built binary (builds it first if needed)
 run: build
 	./bin/fedimatch
+
+# Refresh the embedded stopword lists from pinned external sources
+# (checksum-verified, protect-list applied; review the diff before committing)
+dict-update:
+	./scripts/dict-update.sh

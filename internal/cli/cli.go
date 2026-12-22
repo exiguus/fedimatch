@@ -17,6 +17,7 @@ import (
 	"github.com/exiguus/fedimatch/internal/crawler"
 	"github.com/exiguus/fedimatch/internal/maps"
 	"github.com/exiguus/fedimatch/internal/matching"
+	"github.com/exiguus/fedimatch/internal/model"
 	"github.com/exiguus/fedimatch/internal/notify"
 	"github.com/exiguus/fedimatch/internal/profile"
 	"github.com/exiguus/fedimatch/internal/sitegen"
@@ -196,12 +197,12 @@ func runNotify(ctx context.Context, cfg config.Config, store *storage.Store, log
 
 // runSitegen generates the static website from the markdown data.
 func runSitegen(ctx context.Context, cfg config.Config, store *storage.Store, logger *slog.Logger) error {
-	scores, err := matchScores(cfg, store, logger)
+	scores, breakdowns, err := matchScores(cfg, store, logger)
 	if err != nil {
 		return err
 	}
 	generator := sitegen.NewGenerator(store, logger, cfg.Match.HighlightMinScore, cfg.Web.BaseURL)
-	if gerr := generator.Generate(scores); gerr != nil {
+	if gerr := generator.Generate(scores, breakdowns); gerr != nil {
 		return fmt.Errorf("generate site: %w", gerr)
 	}
 	logger.InfoContext(ctx, "site generated", slog.String("dir", store.SiteDir()))
@@ -232,18 +233,25 @@ type pipelineStep struct {
 	run  func() error
 }
 
-// matchScores scores all users and returns a map of account to score.
-func matchScores(cfg config.Config, store *storage.Store, logger *slog.Logger) (map[string]float64, error) {
+// matchScores scores all users and returns maps of account to score and to
+// similarity breakdown.
+func matchScores(
+	cfg config.Config,
+	store *storage.Store,
+	logger *slog.Logger,
+) (map[string]float64, map[string]model.Breakdown, error) {
 	scorer := matching.NewScorer(cfg, store, logger)
 	results, err := scorer.ScoreAll()
 	if err != nil {
-		return nil, fmt.Errorf("score users: %w", err)
+		return nil, nil, fmt.Errorf("score users: %w", err)
 	}
 	scores := make(map[string]float64, len(results))
+	breakdowns := make(map[string]model.Breakdown, len(results))
 	for _, result := range results {
 		scores[result.User.Acct] = result.Score
+		breakdowns[result.User.Acct] = result.Breakdown
 	}
-	return scores, nil
+	return scores, breakdowns, nil
 }
 
 // newLogger builds the application logger from the LOG_LEVEL environment

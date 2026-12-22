@@ -16,8 +16,8 @@ See [AGENT.md](AGENT.md) for the working agreement (conventions, domain rules),
 profile (weekly)          crawl (daily)             match + notify (daily)
 me.md  ← your bio,   →    instances, users,   →     score users against
 posts, boosts,       →    maps of the fediverse           your interests
-follows (if the           (robots.txt, delays,      →     Telegram message
-API exposes them)         max 10/10, no pagination)       with profile link
+profile fields            (robots.txt, delays,      →     Telegram message
+                          max 10/10, no pagination)       with profile link
                                                  →
                                           sitegen: static website from all
                                           markdown files, served at /
@@ -26,14 +26,14 @@ API exposes them)         max 10/10, no pagination)       with profile link
 Users are discovered from follow/follower lists **and** from your toots:
 accounts you **boost** and accounts you **mention** are extracted from the
 statuses already fetched — no extra requests — so discovery keeps working on
-instances whose follow API returns nothing (e.g. snac). Boosted content also
-feeds your interest vector as a strong endorsement signal.
+instances whose follow API returns nothing (e.g. snac). Boosted toots also
+count as **content** for your interest vectors.
 
 All persistent data is **markdown with YAML frontmatter** in the data
 directory (`./data` locally, `/data` in Docker):
 
 ```text
-me.md                     your profile + interest vector
+me.md                     your profile + interest vectors
 users/<acct>.md           one profile per discovered user
 instances/<domain>.md     one profile per discovered instance
 map-instances.md          generated instance map (sub-map overview links)
@@ -51,20 +51,55 @@ site/                     generated static website
 Interest terms are tokenized with strict hygiene: **URLs and handles are
 ignored completely**, and short tokens, numbers, stopwords (EN/DE), noise
 words and **verbs** are dropped — **nouns and names are kept** (Sachwörter
-statt Tunwörter). You can extend the filter with `TEXT_EXTRA_STOPWORDS` in
-`.env`. Hashtags form a **separate matching signal**, mixed 50/50 with content
-cosine similarity:
+statt Tunwörter). The word lists live in embedded dictionary files
+(`internal/textvec/dict/`), can be extended with `TEXT_DICT_DIR` (a directory
+of additional `*.txt` word lists) and `TEXT_EXTRA_STOPWORDS` in `.env`, and
+updated from external sources with `make dict-update`.
+
+**Hashtags are used as they are** — no stopword/verb filtering and no
+camel-case splitting (`#go` stays `go`, `#OpenSource` is `opensource`) — and
+are extracted from profile and toot HTML via **microformats**: `rel="tag"`
+links in all common styles (snac `?t=<name>`, Mastodon `/tags/<name>`,
+WordPress `/tag/<name>`) plus h-card (`p-note`) and e-content markup. This
+works on the HTML fragments the API already returns, so it costs no extra
+requests; microdata (itemscope) is not used by fediverse software and is not
+parsed.
+
+Interests are split into **two categories** (words, hashtags) and **two
+sections** (profile = your self-description, content = toots including
+boosts). Categories mix 0.6/0.4 (words win), sections 0.6/0.4 within each
+category (profile wins):
 
 ```text
-score = 0.55 · (0.5 · content cosine + 0.5 · hashtag cosine)
+similarity = 0.36 · words·profile cosine   + 0.24 · words·content cosine
+           + 0.24 · hashtags·profile cosine + 0.16 · hashtags·content cosine
+
+score = 0.55 · similarity
       + 0.25 · network overlap (jaccard of follow/follower sets)
       + 0.20 · account quality (activity, age, completeness, followers)
       + 0.10 · follows-you bonus,  × 0.3 language penalty,  capped at 1.0
 ```
 
 Bots, stubs, already-followed and previously-sent accounts are excluded;
-every suggestion comes with human-readable reasons. The full reference with
-all weights, caps and rules: **[docs/matching.md](docs/matching.md)**.
+every suggestion comes with human-readable reasons, and `matches/latest.md`
+shows the score breakdown per category and section for every candidate. The
+full reference with all weights, caps and rules:
+**[docs/matching.md](docs/matching.md)**.
+
+## Word lists & licenses
+
+The filter lists in `internal/textvec/dict/` are data, not code. Their
+origins and licenses at a glance:
+
+| File | Content | Origin / license |
+|---|---|---|
+| `en/stopwords.txt`, `de/stopwords.txt` | EN/DE stopwords | hand-curated base (this project, MIT); optional additions from [stopwords-iso](https://github.com/stopwords-iso) ("you are free to use this collection any way you like"), merged via `make dict-update` |
+| `en/verbs.txt`, `de/verbs.txt` | EN/DE verb forms | hand-curated for fedimatch (this project, MIT) |
+| `protect.txt` | terms that must never be filtered | project-internal, seeded from crawled interest terms |
+
+Full attributions, the update mechanism and possible future sources (e.g.
+Princeton WordNet, currently not embedded): see **[NOTICE.md](NOTICE.md)**.
+The lists are embedded into the binary — nothing is fetched at runtime.
 
 ## Setup
 

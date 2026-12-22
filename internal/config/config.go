@@ -1,6 +1,8 @@
 package config
 
 import (
+	"errors"
+	"fmt"
 	"net"
 	"os"
 	"strconv"
@@ -61,9 +63,11 @@ type Config struct {
 }
 
 // TextConfig configures tokenization: additional user-provided stopwords
-// that carry no interest signal (merged into the built-in lists).
+// that carry no interest signal (merged into the built-in lists) and an
+// optional override directory with further word lists (TEXT_DICT_DIR).
 type TextConfig struct {
 	ExtraStopwords []string
+	DictDir        string
 }
 
 // WebConfig configures the HTTP server.
@@ -133,7 +137,10 @@ func Load() (Config, error) {
 		Crawl:   loadCrawl(),
 		Profile: loadProfile(),
 		Match:   loadMatch(),
-		Text:    TextConfig{ExtraStopwords: getList("TEXT_EXTRA_STOPWORDS", "")},
+		Text: TextConfig{
+			ExtraStopwords: getList("TEXT_EXTRA_STOPWORDS", ""),
+			DictDir:        getEnv("TEXT_DICT_DIR", ""),
+		},
 		Telegram: TelegramConfig{
 			Token:  os.Getenv("TELEGRAM_TOKEN"),
 			ChatID: os.Getenv("TELEGRAM_CHAT_ID"),
@@ -146,7 +153,24 @@ func Load() (Config, error) {
 	proxies, err := LoadTrustedProxies()
 	cfg.Web.TrustedProxies = proxies
 	cfg.Crawl.OwnDomain = ownDomain(cfg.Handle)
-	return cfg, err
+	return cfg, errors.Join(err, validateDictDir(cfg.Text.DictDir))
+}
+
+// validateDictDir checks that the optional word-list override directory
+// (TEXT_DICT_DIR) is usable; an empty dir is valid (no overrides). The
+// error is joined into Load's return so callers can warn and continue.
+func validateDictDir(dir string) error {
+	if dir == "" {
+		return nil
+	}
+	info, err := os.Stat(dir)
+	if err != nil {
+		return fmt.Errorf("TEXT_DICT_DIR: %w", err)
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("TEXT_DICT_DIR %q is not a directory", dir)
+	}
+	return nil
 }
 
 // ownDomain extracts the home instance domain from the owner handle. An

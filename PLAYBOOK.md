@@ -60,7 +60,8 @@ day via Telegram with a link to the local profile page (with link preview).
 - All data is stored as **markdown files with YAML frontmatter** (GitHub
   markdown) in the data directory (`/data` in Docker, host-mounted,
   gitignored):
-  - `me.md` — owner profile + interest vector.
+  - `me.md` — owner profile + interest vectors (2x2 model: words/hashtags x
+    profile/content).
   - `users/<acct>.md` — one simple profile file per user with all important
     information; linked to the instance it was found on and to its home
     instance; stubs for accounts only seen in connection lists.
@@ -82,20 +83,29 @@ change. In short:
 
 - **Tokenization** drops URLs/handles entirely, short tokens, numbers,
   stopwords (EN/DE), noise words and **verbs**; **nouns and names are kept**.
-  Users can add words via `TEXT_EXTRA_STOPWORDS`.
-- **Interest vectors**: weighted terms, normalized to max 1.0, capped at 50.
-  Owner: bio 5.0, boosts 3.0, fields 2.0, follow bios 2.0/√n, name 1.0,
-  own posts 1.0. Users: bio 2.0, fields 1.0, name 0.5.
-- **Hashtags** are a separate signal (never merged into content vectors),
-  mixed **50/50** with content cosine similarity; top 10 displayed and linked
-  to the instance tag page.
+  The word lists are embedded dictionary files (`internal/textvec/dict/`),
+  extensible via `TEXT_EXTRA_STOPWORDS`, `TEXT_DICT_DIR` and
+  `make dict-update`.
+- **Interest vectors (2x2 model)**: two categories (words, hashtags) x two
+  sections (profile = self-description, content = toots including boosts),
+  stored as `keywords` / `content_keywords` / `profile_tags` / `hashtags`.
+  Weighted terms, normalized to max 1.0, capped at 50. Owner profile words:
+  bio 5.0, fields 2.0, name 1.0; owner content words: own and boosted toots
+  1.0. User profile words: bio 2.0, fields 1.0, name 0.5; user content
+  words: toots including reblogs 1.0. Follow bios are not vectorized.
+- **Similarity** mixes the four category/section cosines with weights
+  0.36 / 0.24 / 0.24 / 0.16 (categories 0.6/0.4 words-over-hashtags,
+  sections 0.6/0.4 profile-over-content). Hashtags are never merged into
+  word vectors; top 10 displayed and linked to the instance tag page.
 - **Score** = 0.55·similarity + 0.25·network jaccard + 0.20·quality
   (+0.10 follows-you bonus, ×0.3 language penalty, capped at 1.0).
 - Exclusions: bots, stubs, the owner, already-followed accounts, previously
   sent matches (at selection).
 - Output: score plus human-readable reasons (shared interests, shared
   hashtags, mutual connections) so every suggestion is explainable; daily
-  send only above `MATCH_MIN_SCORE`.
+  send only above `MATCH_MIN_SCORE`. `matches/latest.md` and the website
+  matches page show the per-component breakdown (category, section, cosine,
+  weight, contribution) for every candidate.
 
 ## 6. Operations
 
@@ -234,6 +244,45 @@ change. In short:
   row looked broken).
 - **Landing page top matches**: verified already capped at the 10 highest
   scores (`topMatchesLimit` in `internal/sitegen`) — no change needed.
+- **2x2 matching model (owner request)**: interests are split into two
+  categories (words, hashtags) and two sections (profile = self-description,
+  content = all toots including boosts). Weights: words:hashtags = 0.6:0.4,
+  profile:content = 0.6:0.4 within each category, giving component weights
+  0.36 / 0.24 / 0.24 / 0.16. New storage fields `content_keywords` and
+  `profile_tags` (owner and users); `me.md` `interests` became `keywords`.
+  User toot content is now vectorized (before: hashtags only). Follow bios
+  are no longer vectorized (neither profile nor content); boosts count as
+  content with the same weight as own toots (before: 3.0 owner-only). Every
+  candidate's breakdown (cosine, weight, contribution per component) is
+  shown in `matches/latest.md` and on the website matches page.
+- **Dictionary mechanism (owner request)**: stopword/verb lists moved from
+  Go constants to embedded word files (`internal/textvec/dict/`), unioned
+  into one drop list. `TEXT_DICT_DIR` appends external `*.txt` lists at
+  startup, `make dict-update` (`scripts/dict-update.sh`) merges pinned
+  external sources minus `dict/protect.txt` (guards real match terms like
+  `open`, `self`, `web` that stopwords-iso would drop). No NLP library
+  adopted — see `docs/library-decision.md` (jdkato/prose archived, German
+  POS tagging not available in pure Go).
+- **Hashtags as-is + microformats (owner request)**: hashtags bypass all
+  word filters (stopwords, verbs, short tokens, numbers) and are used as
+  whole lowercased tags — no camel-case splitting (`AddTag` rewritten,
+  `splitCamel` removed; collection-side `filterTags`/`validTags`/
+  `statusTagNames` filters removed). Hashtag extraction rewritten as a
+  microformats parser (`internal/crawler/microformats.go`, new dependency
+  `golang.org/x/net/html`): `rel="tag"`/`hashtag`/`u-tag`/`u-category`
+  links, name from link text with URL fallback, covering snac `?t=`,
+  Mastodon `/tags/` and WordPress `/tag/` styles; h-card `p-note` and
+  e-content unwrapping wired into bio/content extraction. Found while
+  checking the owner's instance: its bio hashtags use `?t=` URLs, which the
+  old `/tags/`-only regex missed entirely (owner `profile_tags` was empty
+  despite ~30 bio hashtags). All parsing happens on API-returned fragments —
+  no extra requests; microdata (itemscope) is not emitted and not parsed.
+- **Crawled/total counts on list pages (owner request)**: the users and
+  instances overview pages showed only the absolute count in their
+  description line. They now show both: "N of M profiles fully crawled
+  (rest are stubs)" and "N of M instances crawled (rest only discovered)".
+  Counted in `internal/sitegen` (`countCrawledUsers` = non-stub,
+  `countCrawledInstances` = any crawl status beyond `discovered`).
 
 ## 8. Status
 
@@ -262,3 +311,18 @@ server: `docker compose up -d --force-recreate`.
 Not yet done: the first host crontab installation, and long-running crawls
 over many days (a full-budget run takes ~7 minutes). Real Telegram sends
 happen only on explicit owner request.
+
+Verified live (2026-12-22, 2x2 model): fresh data directory, image rebuilt,
+`profile` (81 keywords / 22 hashtags across the four vectors), full pipeline
+(crawl → maps → match → sitegen; 17 candidates, 216 users, 321 instances,
+`matches/latest.md` with summary + per-component detail tables) and a real
+Telegram notification for the best candidate (recorded in `matches/` with
+`sent: true`). Server recreated on the fresh data, website serving the new
+breakdown tables.
+
+Verified live (2026-12-22, hashtags as-is + microformats): image rebuilt,
+`profile` now populates `profile_tags` from the owner bio (~25 tags via snac
+`?t=` links, 47 hashtags total), second pipeline run on top of the existing
+data (36 candidates, 406 users, 467 instances; top similarity 0.106 vs 0.031
+before, with #opensource/#privacy hashtag matches). Server healthy, website
+serving the new tables. No notification sent on this run.

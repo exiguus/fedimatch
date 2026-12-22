@@ -7,3 +7,5 @@ require (
 	golang.org/x/time v0.4.0
 	gopkg.in/yaml.v3 v3.0.1
 )
+
+require golang.org/x/net v0.65.0

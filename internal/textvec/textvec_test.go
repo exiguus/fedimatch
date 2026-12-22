@@ -1,6 +1,8 @@
 package textvec_test
 
 import (
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 
@@ -30,16 +32,36 @@ func TestTokensRemoveStopwords(t *testing.T) {
 	}
 }
 
-func TestAddTagSplitsCamelCase(t *testing.T) {
+func TestAddTagKeepsTagAsIs(t *testing.T) {
 	t.Parallel()
 	builder := textvec.NewBuilder()
 	vec := textvec.Vector{}
 	builder.AddTag(vec, "OpenSource", testWeightHigh)
-	if vec["open"] != testWeightHigh || vec["source"] != testWeightHigh {
-		t.Errorf("expected open/source terms, got %v", vec)
+	if vec["opensource"] != testWeightHigh {
+		t.Errorf("expected unsplit term opensource, got %v", vec)
 	}
-	if _, ok := vec["opensource"]; ok {
-		t.Errorf("did not expect unsplit term, got %v", vec)
+	if _, ok := vec["open"]; ok {
+		t.Errorf("did not expect camel-split parts, got %v", vec)
+	}
+}
+
+func TestAddTagIgnoresWordFilters(t *testing.T) {
+	t.Parallel()
+	builder := textvec.NewBuilder()
+	vec := textvec.Vector{}
+	// "go" is a verb and "self" a stopword in the word lists; as hashtags
+	// they must be kept as-is. Pure numbers and short tags count too.
+	for _, tag := range []string{"go", "self", "2024", "a", "#FOSS"} {
+		builder.AddTag(vec, tag, testWeightHigh)
+	}
+	for _, term := range []string{"go", "self", "2024", "a", "foss"} {
+		if vec[term] != testWeightHigh {
+			t.Errorf("expected tag term %q kept as-is, got %v", term, vec)
+		}
+	}
+	builder.AddTag(vec, "  ", testWeightHigh)
+	if len(vec) != 5 {
+		t.Errorf("expected empty tag to be ignored, got %v", vec)
 	}
 }
 
@@ -182,5 +204,48 @@ func TestNewBuilderWithExtraStopwords(t *testing.T) {
 	defaultTokens := textvec.NewBuilder().Tokens("yacy rust")
 	if !slices.Contains(defaultTokens, "yacy") {
 		t.Errorf("expected default builder to keep yacy, got %v", defaultTokens)
+	}
+}
+
+func TestEmbeddedDictionaryLists(t *testing.T) {
+	t.Parallel()
+	builder := textvec.NewBuilder()
+	// Words from the embedded dict files (stopwords and verbs, EN + DE).
+	tokens := builder.Tokens("the aber gehen run linux")
+	for _, unwanted := range []string{"the", "aber", "gehen", "run"} {
+		if slices.Contains(tokens, unwanted) {
+			t.Errorf("embedded dict word %q was not removed from %v", unwanted, tokens)
+		}
+	}
+	if !slices.Contains(tokens, "linux") {
+		t.Errorf("expected content word kept, got %v", tokens)
+	}
+}
+
+func TestNewBuilderWithExtraDir(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	override := "# comment\n\nMyWord\nanotherword\n"
+	if err := os.WriteFile(filepath.Join(dir, "extra.txt"), []byte(override), 0o644); err != nil {
+		t.Fatalf("write override: %v", err)
+	}
+	// Non-txt files are ignored.
+	if err := os.WriteFile(filepath.Join(dir, "notes.md"), []byte("ignoredword\n"), 0o644); err != nil {
+		t.Fatalf("write notes: %v", err)
+	}
+	builder := textvec.NewBuilderWithExtraDir(nil, dir)
+	tokens := builder.Tokens("myword anotherword ignoredword linux")
+	for _, unwanted := range []string{"myword", "anotherword"} {
+		if slices.Contains(tokens, unwanted) {
+			t.Errorf("override word %q was not removed from %v", unwanted, tokens)
+		}
+	}
+	if !slices.Contains(tokens, "ignoredword") || !slices.Contains(tokens, "linux") {
+		t.Errorf("expected non-txt and content words kept, got %v", tokens)
+	}
+	// A missing directory must not break the builder.
+	missing := textvec.NewBuilderWithExtraDir(nil, filepath.Join(dir, "missing"))
+	if missingTokens := missing.Tokens("myword linux"); !slices.Contains(missingTokens, "myword") {
+		t.Errorf("expected missing dir to keep words, got %v", missingTokens)
 	}
 }

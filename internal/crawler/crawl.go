@@ -21,6 +21,7 @@ const (
 	weightBio               = 2.0
 	weightField             = 1.0
 	weightName              = 0.5
+	weightStatus            = 1.0
 	maxKeywords             = 50
 	maxStoredConnections    = 50
 	requestsPerUser         = 3
@@ -83,7 +84,7 @@ func NewRunnerWithClient(
 		client:  client,
 		logger:  logger,
 		now:     now,
-		builder: textvec.NewBuilderWithExtra(cfg.Text.ExtraStopwords),
+		builder: textvec.NewBuilderWithExtraDir(cfg.Text.ExtraStopwords, cfg.Text.DictDir),
 	}
 }
 
@@ -468,6 +469,8 @@ func (r *Runner) crawlUser(
 	if existing != nil {
 		user.FirstSeen = existing.FirstSeen
 		user.Hashtags = existing.Hashtags
+		user.ContentKeywords = existing.ContentKeywords
+		user.ProfileTags = existing.ProfileTags
 		user.Following = existing.Following
 		user.Followers = existing.Followers
 		user.Languages = existing.Languages
@@ -475,6 +478,9 @@ func (r *Runner) crawlUser(
 	} else {
 		user.FirstSeen = r.now().UTC().Format(time.RFC3339)
 	}
+	// Hashtags linked in the self-description (bio, profile fields) form the
+	// profile tag section; they are merged with previously stored tags.
+	user.ProfileTags = mergeStrings(user.ProfileTags, profileTagNames(account))
 	if account.Avatar != "" {
 		// The avatar is nice-to-have: a failed download never aborts the
 		// profile crawl, the previously stored avatar (if any) is kept.
@@ -484,7 +490,11 @@ func (r *Runner) crawlUser(
 		}
 	}
 
-	if statuses, statusErr := mastodon.Statuses(ctx, account.ID, r.cfg.Crawl.StatusesPerUser); statusErr == nil {
+	var statuses []Status
+	haveStatuses := false
+	if fetched, statusErr := mastodon.Statuses(ctx, account.ID, r.cfg.Crawl.StatusesPerUser); statusErr == nil {
+		statuses = fetched
+		haveStatuses = true
 		r.mergeStatuses(user, statuses)
 		if r.cfg.Crawl.FetchConnections {
 			// Boosts and mentions inside the already-fetched statuses
@@ -502,7 +512,7 @@ func (r *Runner) crawlUser(
 			return connErr
 		}
 	}
-	r.buildKeywords(user)
+	r.buildKeywords(user, statuses, haveStatuses)
 	user.Stub = false
 	user.Source = model.SourceDirectory
 	user.LastCrawled = r.now().UTC().Format(time.RFC3339)
@@ -557,19 +567,17 @@ func avatarExtension(contentType string) string {
 	}
 }
 
-// mergeStatuses merges hashtags, languages and the latest status date from
-// the fetched statuses into the user profile.
+// mergeStatuses merges hashtags (own toots and boosts), languages and the
+// latest status date from the fetched statuses into the user profile.
 func (r *Runner) mergeStatuses(user *model.User, statuses []Status) {
 	hashtags := make([]string, 0, len(statuses))
 	languages := make([]string, 0, len(statuses))
 	latest := user.LastStatusAt
 	for _, status := range statuses {
-		for _, tag := range status.Tags {
-			name := strings.ToLower(strings.TrimSpace(tag.Name))
-			if name == "" || len(r.builder.Tokens(name)) == 0 {
-				continue
-			}
-			hashtags = append(hashtags, name)
+		hashtags = append(hashtags, statusTagNames(status)...)
+		if status.Reblog != nil {
+			// Boosted toots are content too: their tags count as well.
+			hashtags = append(hashtags, statusTagNames(*status.Reblog)...)
 		}
 		if status.Language != "" {
 			languages = append(languages, status.Language)
@@ -581,6 +589,30 @@ func (r *Runner) mergeStatuses(user *model.User, statuses []Status) {
 	user.Hashtags = mergeStrings(user.Hashtags, hashtags)
 	user.Languages = mergeStrings(user.Languages, languages)
 	user.LastStatusAt = latest
+}
+
+// statusTagNames returns the lowercased, non-empty tag names of one status.
+// Hashtags are used as they are: no stopword, verb or length filtering.
+func statusTagNames(status Status) []string {
+	names := make([]string, 0, len(status.Tags))
+	for _, tag := range status.Tags {
+		name := strings.ToLower(strings.TrimSpace(tag.Name))
+		if name == "" {
+			continue
+		}
+		names = append(names, name)
+	}
+	return names
+}
+
+// profileTagNames extracts the hashtags linked in the raw profile HTML
+// (bio and field values) of an API account.
+func profileTagNames(account Account) []string {
+	tags := ExtractTags(ProfileNote(account.Note))
+	for _, field := range account.Fields {
+		tags = append(tags, ExtractTags(field.Value)...)
+	}
+	return tags
 }
 
 // recordConnections fetches the first page of following/followers, merges
@@ -690,20 +722,34 @@ func (r *Runner) recordConnection(
 	return nil
 }
 
-// buildKeywords computes the interest vector of a user profile.
-// buildKeywords builds the content keyword vector of a user from bio, name
-// and profile fields. Hashtags are deliberately NOT merged in: they are
-// stored separately (user.Hashtags) and matched as their own 50/50 component
-// in internal/matching.
-func (r *Runner) buildKeywords(user *model.User) {
-	vec := textvec.Vector{}
-	r.builder.AddText(vec, user.Bio, weightBio)
-	r.builder.AddText(vec, user.DisplayName, weightName)
+// buildKeywords builds the word vectors of a user profile: the profile
+// section (bio, name, profile fields) and the content section (own toots
+// and boosted toots). Hashtags are deliberately NOT merged in: they are
+// stored separately (user.Hashtags for content, user.ProfileTags for the
+// profile) and matched as their own category in internal/matching.
+// When no statuses could be fetched (haveStatuses false), previously
+// stored content keywords are kept.
+func (r *Runner) buildKeywords(user *model.User, statuses []Status, haveStatuses bool) {
+	profile := textvec.Vector{}
+	r.builder.AddText(profile, user.Bio, weightBio)
+	r.builder.AddText(profile, user.DisplayName, weightName)
 	for _, field := range user.Fields {
-		r.builder.AddText(vec, field.Value, weightField)
+		r.builder.AddText(profile, field.Value, weightField)
 	}
-	textvec.Normalize(vec)
-	user.Keywords = textvec.Top(vec, maxKeywords)
+	textvec.Normalize(profile)
+	user.Keywords = textvec.Top(profile, maxKeywords)
+	if !haveStatuses {
+		return
+	}
+	content := textvec.Vector{}
+	for _, status := range statuses {
+		r.builder.AddText(content, textvec.StripHTML(StatusContent(status.Content)), weightStatus)
+		if status.Reblog != nil {
+			r.builder.AddText(content, textvec.StripHTML(StatusContent(status.Reblog.Content)), weightStatus)
+		}
+	}
+	textvec.Normalize(content)
+	user.ContentKeywords = textvec.Top(content, maxKeywords)
 }
 
 // refreshInstanceCounts recomputes users found and profiles created from the
@@ -800,23 +846,10 @@ func userBody(user *model.User) string {
 	}
 	fmt.Fprintf(&buf, "- Home instance: [%s](../instances/%s.md)\n", user.Instance, storage.SanitizeName(user.Instance))
 	fmt.Fprintf(&buf, "- Profile: %s\n", user.URL)
-	if len(user.Keywords) > 0 {
-		terms := make([]string, 0, len(user.Keywords))
-		for _, keyword := range user.Keywords {
-			terms = append(terms, fmt.Sprintf("%s (%.2f)", keyword.Term, keyword.Weight))
-		}
-		fmt.Fprintf(&buf, "- Interests: %s\n", strings.Join(terms, ", "))
-	}
-	if len(user.Hashtags) > 0 {
-		buf.WriteString("\n## Hashtags\n\n")
-		for idx, tag := range user.Hashtags {
-			if idx >= maxDisplayedHashtags {
-				break
-			}
-			fmt.Fprintf(&buf, "- [#%s](%s)\n", tag, model.TagURL(user.Instance, tag))
-		}
-		buf.WriteString("\n")
-	}
+	writeKeywordLine(&buf, "Interests (profile)", user.Keywords)
+	writeKeywordLine(&buf, "Interests (toots)", user.ContentKeywords)
+	writeUserTagSection(&buf, "Profile hashtags", user.Instance, user.ProfileTags)
+	writeUserTagSection(&buf, "Hashtags (toots)", user.Instance, user.Hashtags)
 	if len(user.Following) > 0 {
 		fmt.Fprintf(&buf, "- Known following: %s\n", strings.Join(user.Following, ", "))
 	}
@@ -830,6 +863,35 @@ func userBody(user *model.User) string {
 		{"First seen", user.FirstSeen},
 	}))
 	return buf.String()
+}
+
+// writeKeywordLine appends one weighted term list line, if the list is
+// not empty.
+func writeKeywordLine(buf *strings.Builder, title string, keywords []model.Keyword) {
+	if len(keywords) == 0 {
+		return
+	}
+	terms := make([]string, 0, len(keywords))
+	for _, keyword := range keywords {
+		terms = append(terms, fmt.Sprintf("%s (%.2f)", keyword.Term, keyword.Weight))
+	}
+	fmt.Fprintf(buf, "- %s: %s\n", title, strings.Join(terms, ", "))
+}
+
+// writeUserTagSection appends a hashtag section of a user profile, each tag
+// linked to its tag page on the user's instance.
+func writeUserTagSection(buf *strings.Builder, title, instance string, tags []string) {
+	if len(tags) == 0 {
+		return
+	}
+	fmt.Fprintf(buf, "\n## %s\n\n", title)
+	for idx, tag := range tags {
+		if idx >= maxDisplayedHashtags {
+			break
+		}
+		fmt.Fprintf(buf, "- [#%s](%s)\n", tag, model.TagURL(instance, tag))
+	}
+	buf.WriteString("\n")
 }
 
 // stubMarker returns a marker suffix for stub users in listings.

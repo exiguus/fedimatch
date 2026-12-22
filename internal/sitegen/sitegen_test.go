@@ -45,30 +45,32 @@ func newTestStore(t *testing.T) *storage.Store {
 // testUser builds a complete user profile for fixtures.
 func testUser(acct, name, bio string, stub bool) *model.User {
 	return &model.User{
-		Type:           model.TypeUser,
-		Acct:           acct,
-		Username:       model.UsernameOf(acct),
-		Instance:       model.DomainOf(acct, ""),
-		URL:            model.ProfileURL(acct),
-		Avatar:         storage.SanitizeName(acct) + ".png",
-		DisplayName:    name,
-		Bio:            bio,
-		Fields:         []model.Field{{Name: "Pronouns", Value: "they/them"}},
-		Hashtags:       []string{"go"},
-		Keywords:       []model.Keyword{{Term: "go", Weight: 0.9}, {Term: "rust", Weight: 0.4}},
-		FollowersCount: 10,
-		FollowingCount: 5,
-		StatusesCount:  20,
-		Bot:            false,
-		CreatedAt:      "2020-01-01T00:00:00Z",
-		LastStatusAt:   "2026-02-01T00:00:00Z",
-		LastCrawled:    "2026-02-05T11:00:00Z",
-		FirstSeen:      "2026-02-01T00:00:00Z",
-		Stub:           stub,
-		Source:         model.SourceDirectory,
-		Following:      nil,
-		Followers:      nil,
-		Languages:      []string{"en"},
+		Type:            model.TypeUser,
+		Acct:            acct,
+		Username:        model.UsernameOf(acct),
+		Instance:        model.DomainOf(acct, ""),
+		URL:             model.ProfileURL(acct),
+		Avatar:          storage.SanitizeName(acct) + ".png",
+		DisplayName:     name,
+		Bio:             bio,
+		Fields:          []model.Field{{Name: "Pronouns", Value: "they/them"}},
+		Hashtags:        []string{"go"},
+		Keywords:        []model.Keyword{{Term: "go", Weight: 0.9}, {Term: "rust", Weight: 0.4}},
+		ContentKeywords: nil,
+		ProfileTags:     nil,
+		FollowersCount:  10,
+		FollowingCount:  5,
+		StatusesCount:   20,
+		Bot:             false,
+		CreatedAt:       "2020-01-01T00:00:00Z",
+		LastStatusAt:    "2026-02-01T00:00:00Z",
+		LastCrawled:     "2026-02-05T11:00:00Z",
+		FirstSeen:       "2026-02-01T00:00:00Z",
+		Stub:            stub,
+		Source:          model.SourceDirectory,
+		Following:       nil,
+		Followers:       nil,
+		Languages:       []string{"en"},
 	}
 }
 
@@ -99,22 +101,24 @@ func testInstance(domain string, links []model.Link) *model.Instance {
 func writeFixtures(t *testing.T, store *storage.Store) {
 	t.Helper()
 	owner := &model.Me{
-		Type:           model.TypeMe,
-		Handle:         "@owner@home.example",
-		Username:       "owner",
-		Instance:       "home.example",
-		URL:            "https://home.example/@owner",
-		DisplayName:    "Site Owner",
-		Bio:            "I like Go and photography.",
-		Updated:        "2026-02-05T10:00:00Z",
-		FollowingCount: 3,
-		FollowersCount: 2,
-		Interests:      []model.Keyword{{Term: "go", Weight: 1.0}},
-		Following:      []string{"alice@example.com"},
-		Followers:      nil,
-		Boosted:        nil,
-		Mentioned:      nil,
-		Hashtags:       nil,
+		Type:            model.TypeMe,
+		Handle:          "@owner@home.example",
+		Username:        "owner",
+		Instance:        "home.example",
+		URL:             "https://home.example/@owner",
+		DisplayName:     "Site Owner",
+		Bio:             "I like Go and photography.",
+		Updated:         "2026-02-05T10:00:00Z",
+		FollowingCount:  3,
+		FollowersCount:  2,
+		Keywords:        []model.Keyword{{Term: "go", Weight: 1.0}},
+		ContentKeywords: nil,
+		ProfileTags:     nil,
+		Following:       []string{"alice@example.com"},
+		Followers:       nil,
+		Boosted:         nil,
+		Mentioned:       nil,
+		Hashtags:        nil,
 	}
 	if err := store.SaveMe(owner, "# Owner\n\nI like Go and photography.\n"); err != nil {
 		t.Fatalf("save me: %v", err)
@@ -198,7 +202,7 @@ func TestGenerateCreatesAllPages(t *testing.T) {
 		"alice@example.com": testScore,
 		"bob@example.org":   testOtherScore,
 	}
-	if err := generator.Generate(scores); err != nil {
+	if err := generator.Generate(scores, nil); err != nil {
 		t.Fatalf("generate: %v", err)
 	}
 	expected := []string{
@@ -230,7 +234,7 @@ func TestGenerateIndexContent(t *testing.T) {
 	writeFixtures(t, store)
 	generator := sitegen.NewGeneratorWithClock(store, testLogger(), fixedNow, testHighlightMinScore, testBaseURL)
 	scores := map[string]float64{"alice@example.com": testScore}
-	if err := generator.Generate(scores); err != nil {
+	if err := generator.Generate(scores, nil); err != nil {
 		t.Fatalf("generate: %v", err)
 	}
 	index := readSiteFile(t, store, "index.html")
@@ -249,7 +253,7 @@ func TestGenerateUserPageContent(t *testing.T) {
 	writeFixtures(t, store)
 	generator := sitegen.NewGeneratorWithClock(store, testLogger(), fixedNow, testHighlightMinScore, testBaseURL)
 	scores := map[string]float64{"alice@example.com": testScore}
-	if err := generator.Generate(scores); err != nil {
+	if err := generator.Generate(scores, nil); err != nil {
 		t.Fatalf("generate: %v", err)
 	}
 	page := readSiteFile(t, store, "users/alice@example.com.html")
@@ -287,7 +291,7 @@ func TestGenerateUserListContent(t *testing.T) {
 	store := newTestStore(t)
 	writeFixtures(t, store)
 	generator := sitegen.NewGeneratorWithClock(store, testLogger(), fixedNow, testHighlightMinScore, testBaseURL)
-	if err := generator.Generate(nil); err != nil {
+	if err := generator.Generate(nil, nil); err != nil {
 		t.Fatalf("generate: %v", err)
 	}
 	page := readSiteFile(t, store, "users/index.html")
@@ -303,7 +307,7 @@ func TestGenerateHighlightsTopMatches(t *testing.T) {
 	writeFixtures(t, store)
 	generator := sitegen.NewGeneratorWithClock(store, testLogger(), fixedNow, testHighlightMinScore, testBaseURL)
 	scores := map[string]float64{"alice@example.com": testTopScore, "bob@example.org": testScore}
-	if err := generator.Generate(scores); err != nil {
+	if err := generator.Generate(scores, nil); err != nil {
 		t.Fatalf("generate: %v", err)
 	}
 	list := readSiteFile(t, store, "users/index.html")
@@ -325,7 +329,7 @@ func TestGenerateInstancePageContent(t *testing.T) {
 	store := newTestStore(t)
 	writeFixtures(t, store)
 	generator := sitegen.NewGeneratorWithClock(store, testLogger(), fixedNow, testHighlightMinScore, testBaseURL)
-	if err := generator.Generate(nil); err != nil {
+	if err := generator.Generate(nil, nil); err != nil {
 		t.Fatalf("generate: %v", err)
 	}
 	page := readSiteFile(t, store, "instances/home.example.html")
@@ -343,7 +347,7 @@ func TestGenerateMapsPageContent(t *testing.T) {
 	store := newTestStore(t)
 	writeFixtures(t, store)
 	generator := sitegen.NewGeneratorWithClock(store, testLogger(), fixedNow, testHighlightMinScore, testBaseURL)
-	if err := generator.Generate(nil); err != nil {
+	if err := generator.Generate(nil, nil); err != nil {
 		t.Fatalf("generate: %v", err)
 	}
 	page := readSiteFile(t, store, "maps.html")
@@ -389,7 +393,7 @@ func TestGenerateMatchesPageContent(t *testing.T) {
 	writeFixtures(t, store)
 	generator := sitegen.NewGeneratorWithClock(store, testLogger(), fixedNow, testHighlightMinScore, testBaseURL)
 	scores := map[string]float64{"alice@example.com": testScore}
-	if err := generator.Generate(scores); err != nil {
+	if err := generator.Generate(scores, nil); err != nil {
 		t.Fatalf("generate: %v", err)
 	}
 	page := readSiteFile(t, store, "matches.html")
@@ -402,7 +406,7 @@ func TestGenerateMatchesPageContent(t *testing.T) {
 func TestGenerateEmptyData(t *testing.T) {
 	store := newTestStore(t)
 	generator := sitegen.NewGeneratorWithClock(store, testLogger(), fixedNow, testHighlightMinScore, testBaseURL)
-	if err := generator.Generate(nil); err != nil {
+	if err := generator.Generate(nil, nil); err != nil {
 		t.Fatalf("generate with empty data: %v", err)
 	}
 	index := readSiteFile(t, store, "index.html")
@@ -425,7 +429,7 @@ func TestGenerateRemovesStaleFiles(t *testing.T) {
 		t.Fatalf("write stale: %v", err)
 	}
 	generator := sitegen.NewGeneratorWithClock(store, testLogger(), fixedNow, testHighlightMinScore, testBaseURL)
-	if err := generator.Generate(nil); err != nil {
+	if err := generator.Generate(nil, nil); err != nil {
 		t.Fatalf("generate: %v", err)
 	}
 	if _, err := os.Stat(stalePath); !os.IsNotExist(err) {
@@ -443,7 +447,7 @@ func TestGenerateEscapesRawHTMLInBio(t *testing.T) {
 		t.Fatalf("save user: %v", err)
 	}
 	generator := sitegen.NewGeneratorWithClock(store, testLogger(), fixedNow, testHighlightMinScore, testBaseURL)
-	if err := generator.Generate(nil); err != nil {
+	if err := generator.Generate(nil, nil); err != nil {
 		t.Fatalf("generate: %v", err)
 	}
 	page := readSiteFile(t, store, "users/mallory@evil.example.html")
@@ -456,4 +460,68 @@ func TestGenerateEscapesRawHTMLInBio(t *testing.T) {
 	}
 	assertContains(t, page, "hello")
 	assertContains(t, page, "world")
+}
+
+func TestGenerateMatchBreakdownDetail(t *testing.T) {
+	store := newTestStore(t)
+	writeFixtures(t, store)
+	alice, _, err := store.LoadUser("alice@example.com")
+	if err != nil || alice == nil {
+		t.Fatalf("load alice: %v", err)
+	}
+	alice.ContentKeywords = []model.Keyword{{Term: "go", Weight: 0.5}}
+	alice.ProfileTags = []string{"go"}
+	if serr := store.SaveUser(alice, "# alice\n"); serr != nil {
+		t.Fatalf("save alice: %v", serr)
+	}
+	generator := sitegen.NewGeneratorWithClock(store, testLogger(), fixedNow, testHighlightMinScore, testBaseURL)
+	scores := map[string]float64{"alice@example.com": testScore}
+	breakdowns := map[string]model.Breakdown{
+		"alice@example.com": {
+			Components: []model.Component{
+				{Category: model.CategoryWords, Section: model.SectionProfile, Cosine: 0.5, Weight: 0.36},
+				{Category: model.CategoryWords, Section: model.SectionContent, Cosine: 0.25, Weight: 0.24},
+				{Category: model.CategoryHashtags, Section: model.SectionProfile, Cosine: 1.0, Weight: 0.24},
+				{Category: model.CategoryHashtags, Section: model.SectionContent, Cosine: 0.0, Weight: 0.16},
+			},
+			Similarity: 0.5*0.36 + 0.25*0.24 + 1.0*0.24,
+		},
+	}
+	if gerr := generator.Generate(scores, breakdowns); gerr != nil {
+		t.Fatalf("generate: %v", gerr)
+	}
+	matches := readSiteFile(t, store, "matches.html")
+	assertContains(t, matches, "<th>Category</th><th>Section</th><th>Cosine</th><th>Weight</th><th>Contribution</th>")
+	assertContains(t, matches, "words total")
+	assertContains(t, matches, "hashtags total")
+	// Words subtotal 0.5*0.36 + 0.25*0.24 = 0.24, hashtags subtotal 1.0*0.24 = 0.24.
+	assertContains(t, matches, "0.240")
+	user := readSiteFile(t, store, "users/alice@example.com.html")
+	assertContains(t, user, "Interests (profile)")
+	assertContains(t, user, "Interests (toots)")
+	assertContains(t, user, "Profile hashtags")
+	assertContains(t, user, "Hashtags (toots)")
+}
+
+func TestGenerateListPageCounts(t *testing.T) {
+	store := newTestStore(t)
+	writeFixtures(t, store)
+	// Fixtures: alice + bob are full profiles, carol is a stub; all three
+	// instances are StatusOK. Mark one instance as only discovered.
+	inst, _, err := store.LoadInstance("example.org")
+	if err != nil || inst == nil {
+		t.Fatalf("load instance: %v", err)
+	}
+	inst.CrawlStatus = model.StatusDiscovered
+	if serr := store.SaveInstance(inst, "# example.org\n"); serr != nil {
+		t.Fatalf("save instance: %v", serr)
+	}
+	generator := sitegen.NewGeneratorWithClock(store, testLogger(), fixedNow, testHighlightMinScore, testBaseURL)
+	if gerr := generator.Generate(nil, nil); gerr != nil {
+		t.Fatalf("generate: %v", gerr)
+	}
+	users := readSiteFile(t, store, "users/index.html")
+	assertContains(t, users, "2 of 3 profiles fully crawled (rest are stubs)")
+	instances := readSiteFile(t, store, "instances/index.html")
+	assertContains(t, instances, "2 of 3 instances crawled (rest only discovered)")
 }

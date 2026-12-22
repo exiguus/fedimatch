@@ -44,7 +44,7 @@ func testFullConfig() config.Config {
 		Match: config.MatchConfig{
 			Languages: nil, MinScore: 0, TopN: 0, HighlightMinScore: 0,
 		},
-		Text:     config.TextConfig{ExtraStopwords: nil},
+		Text:     config.TextConfig{ExtraStopwords: nil, DictDir: ""},
 		Telegram: config.TelegramConfig{Token: "", ChatID: ""},
 	}
 }
@@ -141,22 +141,24 @@ func setupCrawlStore(t *testing.T, domain string) *storage.Store {
 	t.Helper()
 	store := storage.NewWithClock(t.TempDir(), fixedNow)
 	owner := &model.Me{
-		Type:           model.TypeMe,
-		Handle:         "@me@" + domain,
-		Username:       "me",
-		Instance:       domain,
-		URL:            "https://" + domain + "/@me",
-		DisplayName:    "Me",
-		Bio:            "my bio",
-		Updated:        "2026-02-05T12:00:00Z",
-		FollowingCount: 0,
-		FollowersCount: 0,
-		Interests:      nil,
-		Following:      nil,
-		Followers:      nil,
-		Boosted:        nil,
-		Mentioned:      nil,
-		Hashtags:       nil,
+		Type:            model.TypeMe,
+		Handle:          "@me@" + domain,
+		Username:        "me",
+		Instance:        domain,
+		URL:             "https://" + domain + "/@me",
+		DisplayName:     "Me",
+		Bio:             "my bio",
+		Updated:         "2026-02-05T12:00:00Z",
+		FollowingCount:  0,
+		FollowersCount:  0,
+		Keywords:        nil,
+		ContentKeywords: nil,
+		ProfileTags:     nil,
+		Following:       nil,
+		Followers:       nil,
+		Boosted:         nil,
+		Mentioned:       nil,
+		Hashtags:        nil,
 	}
 	if err := store.SaveMe(owner, "# Me\n"); err != nil {
 		t.Fatalf("SaveMe failed: %v", err)
@@ -241,6 +243,9 @@ func TestCrawlRunUserProfile(t *testing.T) {
 	}
 	if len(alice.Keywords) == 0 {
 		t.Errorf("expected keywords for alice")
+	}
+	if len(alice.ContentKeywords) == 0 {
+		t.Errorf("expected content keywords for alice (own and boosted toots)")
 	}
 	if !containsString(alice.Following, "friend@remote.example") {
 		t.Errorf("expected following connection, got %v", alice.Following)
@@ -374,22 +379,24 @@ func TestBuildQueuePrioritizesOwnerNetwork(t *testing.T) {
 	t.Parallel()
 	store := storage.NewWithClock(t.TempDir(), fixedNow)
 	owner := &model.Me{
-		Type:           model.TypeMe,
-		Handle:         "@me@home.example",
-		Username:       "me",
-		Instance:       "home.example",
-		URL:            "https://home.example/@me",
-		DisplayName:    "Me",
-		Bio:            "",
-		Updated:        "2026-02-05T12:00:00Z",
-		FollowingCount: 0,
-		FollowersCount: 0,
-		Interests:      nil,
-		Following:      nil,
-		Followers:      nil,
-		Boosted:        []string{"bob@boost.example"},
-		Mentioned:      []string{"carol@mention.example"},
-		Hashtags:       nil,
+		Type:            model.TypeMe,
+		Handle:          "@me@home.example",
+		Username:        "me",
+		Instance:        "home.example",
+		URL:             "https://home.example/@me",
+		DisplayName:     "Me",
+		Bio:             "",
+		Updated:         "2026-02-05T12:00:00Z",
+		FollowingCount:  0,
+		FollowersCount:  0,
+		Keywords:        nil,
+		ContentKeywords: nil,
+		ProfileTags:     nil,
+		Following:       nil,
+		Followers:       nil,
+		Boosted:         []string{"bob@boost.example"},
+		Mentioned:       []string{"carol@mention.example"},
+		Hashtags:        nil,
 	}
 	if err := store.SaveMe(owner, "# Me\n"); err != nil {
 		t.Fatalf("SaveMe failed: %v", err)

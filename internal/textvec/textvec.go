@@ -55,93 +55,10 @@ const urlTLDs = `com|org|net|io|dev|de|social|online|club|site|space|` +
 // addresses so account names inside toot text do not leak into vectors.
 const handlePattern = `@?[a-z0-9._%+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+`
 
-// stopwordsEN and stopwordsDE are space-separated common words that carry no
-// interest signal and are removed during tokenization.
-const stopwordsEN = "a about above after again against all am an and any are as at be because been " +
-	"before being below between both but by can could did do does doing down during each few for " +
-	"from further had has have having he her here hers herself him himself his how i if in into is " +
-	"it its itself just me more most my myself no nor not now of off on once only or other our ours " +
-	"ourselves out over own same she should so some such than that the their theirs them themselves " +
-	"then there these they this those through to too under until up very was we were what when where " +
-	"which while who whom why will with you your yours yourself yourselves"
-
-const stopwordsDE = "aber alle allem allen aller alles als also alt alten alter andere anderem " +
-	"anderen anderer anderes auch auf aus bei bin bis bist da damit dann das dass dein deine dem den " +
-	"denn der des die dies diese diesem diesen dieser dieses dir du durch ein eine einem einen einer " +
-	"eines er es für gegen habt haben hat hier ich ihr ihre im in ist ja kann kein keine können " +
-	"könnte machen man mehr mein meine mich mir mit muss nach nicht noch nur oder ohne sehr sie sind " +
-	"so über um und uns unser unter vom von vor war waren was weg weil weiter welche welcher welches " +
-	"wenn wer werde werden wie wird wir zu zum zur zwischen"
-
-// verbWordsEN and verbWordsDE are common English and German verbs (base
-// forms and frequent inflections). Interest matching keeps nouns and names
-// (Sachwörter) and drops verbs (Tunwörter); these lists approximate that
-// without a full POS tagger. Ambiguous words that can be both noun and verb
-// lean verb, except high-value content words with dominant non-verb usage in
-// fediverse text (e.g. "open" in #OpenSource), which are deliberately kept.
-// Users can extend the filter via TEXT_EXTRA_STOPWORDS.
-const verbWordsEN = "go goes went gone going come comes came coming make makes made making " +
-	"take takes took taken taking get gets got getting give gives gave given giving " +
-	"know knows knew known knowing think thinks thought thinking see sees saw seen seeing " +
-	"look looks looked looking want wants wanted wanting need needs needed needing " +
-	"use uses used using try tries tried trying call calls called calling " +
-	"keep keeps kept keeping let lets letting begin begins began begun beginning " +
-	"seem seems seemed seeming help helps helped helping talk talks talked talking " +
-	"turn turns turned turning start starts started starting show shows showed shown showing " +
-	"hear hears heard hearing play plays played playing run runs ran running " +
-	"move moves moved moving live lives lived living believe believes believed believing " +
-	"hold holds held holding bring brings brought bringing happen happens happened happening " +
-	"write writes wrote written writing sit sits sat sitting stand stands stood standing " +
-	"lose loses lost losing pay pays paid paying meet meets met meeting " +
-	"include includes included including continue continues continued continuing " +
-	"set sets setting learn learns learned learning change changes changed changing " +
-	"lead leads led leading understand understands understood understanding " +
-	"watch watches watched watching follow follows followed following " +
-	"stop stops stopped stopping create creates created creating " +
-	"speak speaks spoke spoken speaking read reads reading allow allows allowed allowing " +
-	"add adds added adding spend spends spent spending grow grows grew grown growing " +
-	"walk walks walked walking win wins won winning " +
-	"offer offers offered offering remember remembers remembered remembering " +
-	"love loves loved loving consider considers considered considering " +
-	"appear appears appeared appearing buy buys bought buying wait waits waited waiting " +
-	"serve serves served serving die dies died dying send sends sent sending " +
-	"expect expects expected expecting build builds built building " +
-	"say says said saying tell tells told telling work works worked working " +
-	"like likes liked liking feel feels felt feeling merge merges merged merging " +
-	"post posts posted posting boost boosts boosted boosting share shares shared sharing " +
-	"may might must shall should would could"
-
-const verbWordsDE = "sein ist bin bist sind seid war waren gewesen " +
-	"werden wird wirst werdet wurde wurden geworden " +
-	"haben hat hast habt hatte hatten " +
-	"können kann kannst könnt konnte konnten " +
-	"müssen muss musst müsst musste mussten " +
-	"dürfen darf darfst dürft durfte durften " +
-	"sollen soll sollst sollt sollte sollten " +
-	"wollen will willst wollt wollte wollten " +
-	"mögen mag magst mögt mochte mochten " +
-	"gehen geht gehst ging gegangen kommen kommt kommst kam gekommen " +
-	"machen macht machst machte gemacht tun tut tust tat getan " +
-	"sagen sagt sagst sagte gesagt sehen sieht siehst sah gesehen " +
-	"wissen weiß wisst wusste gewusst geben gibt gibst gab gegeben " +
-	"nehmen nimmt nimmst nahm genommen finden findet fandst gefunden " +
-	"bleiben bleibt bliebst geblieben liegen liegt lagst gelegen " +
-	"stehen steht standst gestanden halten hält hieltst gehalten " +
-	"setzen setzt setztest gesetzt stellen stellt stelltest gestellt " +
-	"legen legt legtest gelegt fahren fährt fährst fuhr gefahren " +
-	"laufen läuft läufst lief gelaufen essen isst aß gegessen " +
-	"trinken trinkt trinkst trank getrunken schlafen schläft schlief geschlafen " +
-	"arbeiten arbeitet gearbeitet spielen spielt spielte gespielt " +
-	"lesen liest las gelesen schreiben schreibt schreibst schrieb geschrieben " +
-	"hören hört hörte gehört fühlen fühlt fühlte gefühlt " +
-	"denken denkt dachte gedacht glauben glaubt glaubte geglaubt " +
-	"lassen lässt ließt gelassen helfen hilft half geholfen " +
-	"bringen bringt brachte gebracht fragen fragt fragte gefragt " +
-	"antworten antwortet antwortete geantwortet beginnen beginnt begann begonnen " +
-	"anfangen fängt fing angefangen aufhören aufgehört " +
-	"versuchen versucht versuchte versucht brauchen braucht brauchte gebraucht " +
-	"meinen meint meinte gemeint gefallen gefällt gefiel gefallen " +
-	"scheinen scheint schien geschienen postet postete gepostet"
+// The stopword and verb word lists (English and German) live in dict/ and
+// are embedded via go:embed (see dict.go); scripts/dict-update.sh refreshes
+// the stopword lists from pinned external sources, and TEXT_DICT_DIR can
+// append further words at startup.
 
 // Vector maps a term to its accumulated weight.
 type Vector map[string]float64
@@ -151,22 +68,31 @@ type Builder struct {
 	stopwords map[string]struct{}
 }
 
-// NewBuilder returns a Builder with the built-in English and German
+// NewBuilder returns a Builder with the embedded English and German
 // stopword, noise and verb lists.
 func NewBuilder() *Builder {
 	return NewBuilderWithExtra(nil)
 }
 
-// NewBuilderWithExtra returns a Builder with the built-in lists plus
+// NewBuilderWithExtra returns a Builder with the embedded lists plus
 // additional user-provided stopwords (e.g. from TEXT_EXTRA_STOPWORDS).
 func NewBuilderWithExtra(extra []string) *Builder {
-	stop := make(map[string]struct{})
-	builtIn := stopwordsEN + " " + stopwordsDE + " " + noiseWords + " " + verbWordsEN + " " + verbWordsDE
-	for _, word := range strings.Fields(builtIn) {
+	return NewBuilderWithExtraDir(extra, "")
+}
+
+// NewBuilderWithExtraDir returns a Builder with the embedded lists, the
+// additional user-provided stopwords and any further words from *.txt files
+// inside dir (TEXT_DICT_DIR). Unreadable override entries are skipped.
+func NewBuilderWithExtraDir(extra []string, dir string) *Builder {
+	stop := embeddedWords()
+	for _, word := range strings.Fields(noiseWords) {
 		stop[word] = struct{}{}
 	}
 	for _, word := range extra {
 		stop[strings.ToLower(strings.TrimSpace(word))] = struct{}{}
+	}
+	for word := range overrideWords(dir) {
+		stop[word] = struct{}{}
 	}
 	return &Builder{stopwords: stop}
 }
@@ -212,41 +138,17 @@ func (b *Builder) AddText(vec Vector, text string, weight float64) {
 	}
 }
 
-// AddTag adds a hashtag to the vector. CamelCase and separator boundaries
-// are split so that #OpenSource yields the terms "open" and "source".
+// AddTag adds a hashtag to the vector as-is: the whole tag (lowercased,
+// trimmed, without a leading #) becomes one term. Hashtags are explicit
+// labels chosen by the author, so the word filter rules (stopwords, verbs,
+// short tokens, pure numbers) do NOT apply to them and no camel-case
+// splitting happens: #OpenSource is the term "opensource", #go is "go".
 func (b *Builder) AddTag(vec Vector, tag string, weight float64) {
-	for _, part := range splitCamel(tag) {
-		b.AddText(vec, part, weight)
+	term := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(tag, "#")))
+	if term == "" {
+		return
 	}
-}
-
-// splitCamel splits a hashtag-like string at camelCase boundaries and at
-// separators, returning lowercase parts.
-func splitCamel(tag string) []string {
-	var parts []string
-	var current strings.Builder
-	runes := []rune(tag)
-	for idx, char := range runes {
-		if char == '_' || char == '-' {
-			if current.Len() > 0 {
-				parts = append(parts, current.String())
-				current.Reset()
-			}
-			continue
-		}
-		if unicode.IsUpper(char) && idx > 0 && current.Len() > 0 {
-			prevChar := runes[idx-1]
-			if unicode.IsLower(prevChar) || unicode.IsDigit(prevChar) {
-				parts = append(parts, current.String())
-				current.Reset()
-			}
-		}
-		current.WriteRune(unicode.ToLower(char))
-	}
-	if current.Len() > 0 {
-		parts = append(parts, current.String())
-	}
-	return parts
+	vec[term] += weight
 }
 
 // Normalize scales the vector so its maximum weight is 1.

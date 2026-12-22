@@ -9,8 +9,9 @@ structure change.
 fedimatch is a **gentle fediverse crawler and matching bot**. It should:
 
 1. Build an interest profile of the owner's account (handle configured via
-   `FEDIMATCH_HANDLE` in `.env`) from their bio, posts, follows and followers,
-   and refresh it regularly (weekly).
+   `FEDIMATCH_HANDLE` in `.env`) from their self-description (bio, fields,
+   display name) and their toots including boosts, and refresh it regularly
+   (weekly).
 2. Crawl fediverse instances **politely** to discover users, create a markdown
    profile per user, and grow a map of how instances are connected.
 3. Match crawled user profiles against the owner's interest profile and send
@@ -41,19 +42,30 @@ All core packages are implemented, tested and lint-clean:
   users; connection recording from follow lists **and** from boosts/mentions
   inside statuses; markdown persistence). `StatusAccounts` extracts
   boost/mention accounts from statuses with self-exclusion, dedupe and
-  boost-over-mention precedence.
+  boost-over-mention precedence. Microformats support
+  (`microformats.go`, `golang.org/x/net/html`): hashtags are extracted from
+  HTML via `rel="tag"`/`hashtag` classes and all common tag URL styles
+  (snac `?t=`, Mastodon `/tags/`, WordPress `/tag/`), and h-card (`p-note`)
+  / e-content markup is unwrapped when present — all on API-returned
+  fragments, so no extra requests; microdata is not parsed.
 - **`internal/profile`**: owner profile builder — lookup, statuses,
-  following/followers, weighted interest vector (own bio 5.0 > boosted
-  content 3.0 > profile fields 2.0 > follow bios 2.0/√n > display name 1.0 >
-  own posts 1.0; hashtags are collected separately, not vectorized), stub
-  creation for the own network **and** for boosted/mentioned accounts, saves
-  `me.md` (with `boosted` / `mentioned` / `hashtags` lists).
-- **`internal/matching`**: scorer — similarity is split 50/50 between content
-  cosine and hashtag cosine; score = 0.55·similarity + 0.25·jaccard network +
-  0.20·quality, plus follower bonus, with language penalty; eligibility
-  excludes stubs, bots, self and already-followed accounts (previously-sent
-  are excluded at selection); writes `matches/latest.md`; `NextUnsent` picks
-  the next daily candidate. Full algorithm: [docs/matching.md](docs/matching.md).
+  following/followers, four interest vectors (2x2 model: words/hashtags x
+  profile/content; profile words: own bio 5.0 > profile fields 2.0 > display
+  name 1.0; content words: own and boosted toots 1.0 each; profile hashtags
+  from the bio/field HTML, content hashtags from own and boosted toot tags;
+  follow bios are not vectorized), stub creation for the own network **and**
+  for boosted/mentioned accounts, saves `me.md` (with `keywords` /
+  `content_keywords` / `profile_tags` / `hashtags` / `boosted` / `mentioned`
+  lists).
+- **`internal/matching`**: scorer — similarity mixes four components
+  (words/hashtags x profile/content) with weights 0.36 / 0.24 / 0.24 / 0.16
+  (categories 0.6/0.4, sections 0.6/0.4); score = 0.55·similarity +
+  0.25·jaccard network + 0.20·quality, plus follower bonus, with language
+  penalty; eligibility excludes stubs, bots, self and already-followed
+  accounts (previously-sent are excluded at selection); writes
+  `matches/latest.md` (summary table with category subtotals plus per-user
+  component detail tables); `NextUnsent` picks the next daily candidate.
+  Full algorithm: [docs/matching.md](docs/matching.md).
 - **`internal/maps`**: generates `map-instances.md` (overview links
   only) plus one `maps/<domain>.md` sub-map per reachable instance with
   that instance's small mermaid chart (80 link edges max, stale sub-maps
@@ -69,15 +81,18 @@ All core packages are implemented, tested and lint-clean:
   the local profile page only (web page preview enabled; the preview image
   comes from the user page's OpenGraph tags), records history in `matches/`.
 - **`internal/sitegen`**: static website generator (html/template + goldmark
-  safe-mode markdown) into `<data>/site/`: overview, user list (keywords +
-  linked hashtags columns, top-match highlighting) + per-user pages (avatar
-  image, keyword/hashtag lists, dates table at the bottom), instance list +
-  per-instance pages (dates table), maps page (links only) plus one sub-page
-  `maps/<domain>.html` / `maps/<acct>.html` per sub-map of both
+  safe-mode markdown) into `<data>/site/`: overview, user list (crawled/total
+  counts, keywords + linked hashtags columns, top-match highlighting) + per-user pages (avatar
+  image, the four interest groups — interests (profile), interests (toots),
+  profile hashtags, hashtags (toots) — dates table at the bottom), instance
+  list (crawled/total counts) + per-instance pages (dates table), maps page (links only) plus one
+  sub-page `maps/<domain>.html` / `maps/<acct>.html` per sub-map of both
   families, named after the instance or user, with prev/next navigation
   within each family (markdown file links rewritten to the HTML pages,
   charts render with mermaid via CDN at natural size with scroll containers,
-  degrades to text), matches page, shared CSS.
+  degrades to text), matches page (top candidates plus per-candidate
+  component detail tables: category, section, cosine, weight, contribution),
+  shared CSS.
   Downloaded avatars from `<data>/avatars/` are copied into the site.
   User pages carry OpenGraph meta tags (og:title, og:image = avatar,
   og:url; absolute URLs built from `WEB_BASE_URL`) so Telegram link
@@ -89,7 +104,13 @@ All core packages are implemented, tested and lint-clean:
   markdown+YAML-frontmatter store (atomic writes, idempotent merging), domain
   types, TF-like token vectors. Tokenization drops URLs/handles, short tokens,
   numbers, EN+DE stopwords, noise words and EN+DE verbs (nouns/names are
-  kept); users can add words via `TEXT_EXTRA_STOPWORDS`.
+  kept). **Hashtags bypass all word filters**: they are used as-is (whole
+  lowercased tag, no camel-case splitting). The word lists live in embedded dictionary files
+  (`internal/textvec/dict/`, unioned into one drop list), can be extended per
+  deployment via `TEXT_DICT_DIR` (every `*.txt` in the directory is
+  appended), via `TEXT_EXTRA_STOPWORDS` and updated from external sources
+  with `scripts/dict-update.sh` (protect list in `dict/protect.txt` keeps
+  real match terms).
 - **Tooling**: Makefile, multi-stage Dockerfile (`CMD ["serve"]`,
   `FEDIMATCH_DATA_DIR=/data`, non-root UID 1000), docker-compose (env_file +
   `./data:/data` mount + `FEDIMATCH_DATA_DIR=/data` override), host cron
@@ -105,7 +126,7 @@ All core packages are implemented, tested and lint-clean:
 | `internal/cli/` | Subcommand dispatch, dotenv/config loading, logger setup. |
 | `internal/api/` | Wire types for the HTTP API. |
 | `internal/config/` | Dotenv loader, `Load()` with all limits, defaults, hard caps, trusted proxies, own-domain derivation. |
-| `internal/crawler/` | Polite client, robots.txt parser, Mastodon API, crawl runner. |
+| `internal/crawler/` | Polite client, robots.txt parser, Mastodon API, crawl runner, microformats parser (h-card/e-content/rel="tag"). |
 | `internal/handler/` | HTTP handlers, client IP extraction, static site serving. |
 | `internal/maps/` | Fediverse map markdown generation. |
 | `internal/matching/` | User-to-owner scoring and latest-matches file. |
@@ -115,8 +136,8 @@ All core packages are implemented, tested and lint-clean:
 | `internal/ratelimit/` | Per-client rate limiter (web service). |
 | `internal/sitegen/` | Static website generator. |
 | `internal/storage/` | Markdown + YAML frontmatter persistence. |
-| `internal/textvec/` | Token vectors, cosine similarity, HTML stripping. |
-| `scripts/` | Host cron job scripts (`daily-pipeline.sh`, `daily-notify.sh`, `weekly-profile.sh`, `lib.sh`) + `crontab.example`. |
+| `internal/textvec/` | Token vectors, cosine similarity, HTML stripping, dictionary loader (`dict/` word lists). |
+| `scripts/` | Host cron job scripts (`daily-pipeline.sh`, `daily-notify.sh`, `weekly-profile.sh`, `lib.sh`) + `crontab.example` + `dict-update.sh` (dictionary update from external lists). |
 | `.env` | **Gitignored.** All sensitive configuration — never commit. |
 | `.env.example` | Committed sample of `.env` with placeholders — keep in sync. |
 | `Makefile`, `Dockerfile`, `docker-compose.yml` | Build/run tooling — keep updated when names change. |
@@ -124,11 +145,12 @@ All core packages are implemented, tested and lint-clean:
 | `.github/workflows/` | CI: lint, test, gitleaks, image build, e2e, trivy, GHCR publish. |
 | `AGENT.md`, `PLAYBOOK.md`, `README.md` | Working agreement, mission/decision log, user docs. |
 | `docs/matching.md` | The matching algorithm reference — update with every algorithm change. |
+| `docs/library-decision.md` | Decision matrix for text/NLP libraries and the dictionary mechanism. |
 
 Data layout inside the data directory (`./data` locally, `/data` in Docker):
 
 ```text
-me.md                     owner profile + interest vector
+me.md                     owner profile + interest vectors (2x2 model)
 users/<acct>.md           one profile per discovered user
 instances/<domain>.md     one profile per discovered instance
 map-instances.md          generated instance map (sub-map overview links)
@@ -155,6 +177,7 @@ make docker-run    # docker compose up --build (website on $PORT)
 make pipeline      # one-shot: docker compose run --rm --no-deps fedimatch run
 make notify        # one-shot: docker compose run --rm --no-deps fedimatch notify
 make profile       # one-shot: docker compose run --rm --no-deps fedimatch profile
+make dict-update   # update the embedded stopword/verb lists from external sources
 ```
 
 CLI subcommands (local binary or `docker compose run --rm --no-deps fedimatch <cmd>`):
@@ -253,8 +276,8 @@ invalid or negative values fall back to the defaults in `internal/config`.
   mentioned accounts (`mentions`) — via `crawler.StatusAccounts`. This needs
   **zero extra requests** (the data is inside the already-fetched statuses)
   and keeps discovery and the fediverse map growing on instances with empty
-  follow APIs. Boosted content additionally feeds the owner interest vector
-  (weight 3.0, between own bio 5.0 and own posts 1.0). Profile-side stubs
+  follow APIs. Boosted toots additionally count as **content** for the
+  interest vectors (same weight as own toots). Profile-side stubs
   ride on `PROFILE_CREATE_STUBS`, crawl-side on `CRAWL_FETCH_CONNECTIONS`.
   Consequence on snac: the follow-graph network-overlap matching signal
   stays empty; content similarity carries matching there. Do not "fix" this
@@ -279,11 +302,17 @@ The full algorithm is documented in [docs/matching.md](docs/matching.md);
 these invariants must hold in code:
 
 - **Nouns and names are kept, verbs dropped** (list-based EN/DE verb filters
-  in `internal/textvec`); URLs, handles, numbers, short tokens, stopwords and
-  noise words never become interest terms.
-- **Hashtags are a separate 50/50 matching component**, never merged into
-  content vectors; top 10 displayed, linked to the instance tag page.
-- **Content vectors are capped at 50 terms**; owner vector weights live in
+  from the embedded dictionary files in `internal/textvec/dict`); URLs,
+  handles, numbers, short tokens, stopwords and noise words never become
+  interest terms.
+- **The similarity is a 2x2 model**: two categories (words, hashtags) x two
+  sections (profile = self-description, content = toots including boosts).
+  Categories mix 0.6/0.4 (words win), sections 0.6/0.4 within each category
+  (profile wins), giving component weights 0.36 / 0.24 / 0.24 / 0.16.
+  Hashtags are never merged into word vectors and are used **as-is**
+  (no stopword/verb filters, no camel splitting); top 10 displayed, linked
+  to the instance tag page.
+- **Vectors are capped at 50 terms**; owner vector weights live in
   `internal/profile`, user vector weights in `internal/crawler`, score weights
   in `internal/matching` — all named constants.
 - Any change to tokenization, weights, caps or scoring must update

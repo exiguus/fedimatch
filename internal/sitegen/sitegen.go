@@ -59,6 +59,7 @@ type siteData struct {
 	instances         []*model.Instance
 	history           []*model.Match
 	scores            map[string]float64
+	breakdowns        map[string]model.Breakdown
 	existingUsers     map[string]bool
 	existingInstances map[string]bool
 	generated         string
@@ -95,10 +96,11 @@ func NewGeneratorWithClock(
 }
 
 // Generate rebuilds the whole static website from the current markdown data.
-// scores maps user accts to their latest match score (may be nil). The site
-// directory is rebuilt from scratch so stale pages disappear.
-func (g *Generator) Generate(scores map[string]float64) error {
-	data, err := g.loadData(scores)
+// scores maps user accts to their latest match score, breakdowns to their
+// similarity breakdown (both may be nil). The site directory is rebuilt from
+// scratch so stale pages disappear.
+func (g *Generator) Generate(scores map[string]float64, breakdowns map[string]model.Breakdown) error {
+	data, err := g.loadData(scores, breakdowns)
 	if err != nil {
 		return err
 	}
@@ -125,7 +127,7 @@ func (g *Generator) Generate(scores map[string]float64) error {
 }
 
 // loadData reads all markdown data files needed for the website.
-func (g *Generator) loadData(scores map[string]float64) (*siteData, error) {
+func (g *Generator) loadData(scores map[string]float64, breakdowns map[string]model.Breakdown) (*siteData, error) {
 	owner, _, err := g.store.LoadMe()
 	if err != nil {
 		return nil, fmt.Errorf("load owner profile: %w", err)
@@ -156,6 +158,7 @@ func (g *Generator) loadData(scores map[string]float64) (*siteData, error) {
 		instances:         instances,
 		history:           history,
 		scores:            scores,
+		breakdowns:        breakdowns,
 		existingUsers:     existingUsers,
 		existingInstances: existingInstances,
 		generated:         g.now().UTC().Format(generatedLayout),
@@ -265,7 +268,7 @@ func (g *Generator) writeIndex(tmpl *template.Template, data *siteData) error {
 		UserCount:     len(data.users),
 		InstanceCount: len(data.instances),
 		MatchCount:    len(data.history),
-		Top:           topScores(buildScoreRows(data.users, data.scores), topMatchesLimit),
+		Top:           topScores(buildScoreRows(data.users, data.scores, data.breakdowns), topMatchesLimit),
 	}
 	if err := g.writePage(tmpl, "index", indexFileName, page); err != nil {
 		return fmt.Errorf("write index page: %w", err)
@@ -284,7 +287,8 @@ func (g *Generator) writeUsers(tmpl *template.Template, data *siteData) error {
 			OGImage:   "",
 			OGURL:     "",
 		},
-		Users: buildUserRows(data.users, data.scores, g.highlightMinScore),
+		Users:        buildUserRows(data.users, data.scores, g.highlightMinScore),
+		CrawledCount: countCrawledUsers(data.users),
 	}
 	if err := g.writePage(tmpl, "userlist", usersDirName+"/"+indexFileName, listPage); err != nil {
 		return fmt.Errorf("write user list page: %w", err)
@@ -324,6 +328,7 @@ func (g *Generator) writeUserPage(tmpl *template.Template, data *siteData, user 
 		Following:    buildConnections(followingTitle, user.Following, data.existingUsers),
 		Followers:    buildConnections(followersTitle, user.Followers, data.existingUsers),
 		Tags:         tagLinks(user.Hashtags, user.Instance, maxProfileTags),
+		ProfileTags:  tagLinks(user.ProfileTags, user.Instance, maxProfileTags),
 	}
 	if err := g.writePage(tmpl, "user", relPath, page); err != nil {
 		return fmt.Errorf("write user page %s: %w", user.Acct, err)
@@ -352,7 +357,8 @@ func (g *Generator) writeInstances(tmpl *template.Template, data *siteData) erro
 			OGImage:   "",
 			OGURL:     "",
 		},
-		Instances: buildInstanceRows(data.instances),
+		Instances:    buildInstanceRows(data.instances),
+		CrawledCount: countCrawledInstances(data.instances),
 	}
 	if err := g.writePage(tmpl, "instancelist", instancesDirName+"/"+indexFileName, listPage); err != nil {
 		return fmt.Errorf("write instance list page: %w", err)
@@ -543,7 +549,7 @@ func (g *Generator) writeMatches(tmpl *template.Template, data *siteData) error 
 			OGURL:     "",
 		},
 		History: buildHistory(data.history, data.existingUsers),
-		Top:     topScores(buildScoreRows(data.users, data.scores), topMatchesLimit),
+		Top:     topScores(buildScoreRows(data.users, data.scores, data.breakdowns), topMatchesLimit),
 	}
 	if err := g.writePage(tmpl, "matches", matchesFileName, page); err != nil {
 		return fmt.Errorf("write matches page: %w", err)

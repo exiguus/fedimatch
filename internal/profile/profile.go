@@ -1,12 +1,11 @@
-// Package profile builds and refreshes the owner's profile (me.md) with an
-// interest vector derived from their bio, posts, follows and followers.
+// Package profile builds and refreshes the owner's profile (me.md) with
+// interest vectors derived from their self-description and their toots.
 package profile
 
 import (
 	"context"
 	"fmt"
 	"log/slog"
-	"math"
 	"sort"
 	"strings"
 	"time"
@@ -18,20 +17,18 @@ import (
 	"github.com/exiguus/fedimatch/internal/textvec"
 )
 
-// Interest weights for the owner profile. The own bio weighs most, followed
-// by boosted content and own posts; the bios of followed accounts contribute
-// with a weight normalized by their count so a large follow list does not
-// drown out the own signals. Hashtags are NOT part of the content vector:
-// they are collected separately (me.md hashtags) and matched as their own
-// 50/50 component in internal/matching.
+// Interest weights for the owner profile, split into the two sections of
+// the matching model: profile (self-description: bio, display name, fields)
+// and content (own and boosted toots). Hashtags are NOT part of the word
+// vectors: they are collected separately per section (me.md profile_tags and
+// hashtags) and matched as their own category in internal/matching. The bios
+// of followed accounts are not vectorized: they are neither the owner's
+// self-description nor their content.
 const (
-	weightOwnBio       = 5.0
-	weightOwnName      = 1.0
-	weightOwnField     = 2.0
-	weightOwnStatus    = 1.0
-	weightFollowBio    = 2.0
-	weightBoostContent = 3.0
-	minFollowDivisor   = 1.0
+	weightOwnBio    = 5.0
+	weightOwnName   = 1.0
+	weightOwnField  = 2.0
+	weightOwnStatus = 1.0
 
 	maxDisplayedHashtags = 10
 )
@@ -66,7 +63,7 @@ func NewBuilderWithClient(
 		client:  client,
 		logger:  logger,
 		now:     now,
-		builder: textvec.NewBuilderWithExtra(cfg.Text.ExtraStopwords),
+		builder: textvec.NewBuilderWithExtraDir(cfg.Text.ExtraStopwords, cfg.Text.DictDir),
 	}
 }
 
@@ -96,31 +93,31 @@ func (b *Builder) Run(ctx context.Context) error {
 		return fmt.Errorf("fetch own followers: %w", err)
 	}
 
-	interests := b.buildInterests(account, statuses, following)
+	vectors := b.buildVectors(account, statuses)
 	followingAccts := resolveAccts(following, domain)
 	followerAccts := resolveAccts(followers, domain)
 	selfAcct := model.ResolveAcct(username, domain)
 	boostedAccts, mentionedAccts := crawler.StatusAccounts(statuses, domain, selfAcct)
-	hashtags := collectHashtags(statuses, b.cfg.Profile.MaxInterests)
-	hashtags = filterTags(b.builder, hashtags)
 
 	owner := &model.Me{
-		Type:           model.TypeMe,
-		Handle:         b.cfg.Handle,
-		Username:       username,
-		Instance:       domain,
-		URL:            account.URL,
-		DisplayName:    account.DisplayName,
-		Bio:            textvec.StripHTML(account.Note),
-		Updated:        b.now().UTC().Format(time.RFC3339),
-		FollowingCount: account.FollowingCount,
-		FollowersCount: account.FollowersCount,
-		Interests:      interests,
-		Following:      followingAccts,
-		Followers:      followerAccts,
-		Boosted:        boostedAccts,
-		Mentioned:      mentionedAccts,
-		Hashtags:       hashtags,
+		Type:            model.TypeMe,
+		Handle:          b.cfg.Handle,
+		Username:        username,
+		Instance:        domain,
+		URL:             account.URL,
+		DisplayName:     account.DisplayName,
+		Bio:             textvec.StripHTML(crawler.ProfileNote(account.Note)),
+		Updated:         b.now().UTC().Format(time.RFC3339),
+		FollowingCount:  account.FollowingCount,
+		FollowersCount:  account.FollowersCount,
+		Keywords:        vectors.profileWords,
+		ContentKeywords: vectors.contentWords,
+		ProfileTags:     vectors.profileTags,
+		Following:       followingAccts,
+		Followers:       followerAccts,
+		Boosted:         boostedAccts,
+		Mentioned:       mentionedAccts,
+		Hashtags:        vectors.contentTags,
 	}
 	if b.cfg.Profile.CreateStubs {
 		if stubErr := b.createStubs(ctx, domain, owner); stubErr != nil {
@@ -132,7 +129,8 @@ func (b *Builder) Run(ctx context.Context) error {
 	}
 	b.logger.InfoContext(ctx, "owner profile updated",
 		slog.String("handle", owner.Handle),
-		slog.Int("interests", len(interests)),
+		slog.Int("keywords", len(vectors.profileWords)+len(vectors.contentWords)),
+		slog.Int("hashtags", len(vectors.profileTags)+len(vectors.contentTags)),
 		slog.Int("following", len(followingAccts)),
 		slog.Int("followers", len(followerAccts)),
 		slog.Int("boosted", len(boostedAccts)),
@@ -140,33 +138,66 @@ func (b *Builder) Run(ctx context.Context) error {
 	return nil
 }
 
-// buildInterests computes the owner's interest vector from their bio, profile
-// fields, statuses and the bios of the accounts they follow.
-func (b *Builder) buildInterests(
-	account crawler.Account,
-	statuses []crawler.Status,
-	following []crawler.Account,
-) []model.Keyword {
-	vec := textvec.Vector{}
-	b.builder.AddText(vec, textvec.StripHTML(account.Note), weightOwnBio)
-	b.builder.AddText(vec, account.DisplayName, weightOwnName)
+// interestVectors bundles the four owner interest vectors of the 2x2
+// matching model (categories words/hashtags x sections profile/content).
+type interestVectors struct {
+	profileWords []model.Keyword
+	contentWords []model.Keyword
+	profileTags  []string
+	contentTags  []string
+}
+
+// buildVectors computes the owner's four interest vectors: profile words
+// (bio, display name, profile fields), content words (own and boosted
+// toots), profile hashtags (linked in the bio or field HTML) and content
+// hashtags (tags of own and boosted toots). Each word vector is normalized
+// and capped at MaxInterests terms, the tag lists are filtered through the
+// token rules and capped as well.
+func (b *Builder) buildVectors(account crawler.Account, statuses []crawler.Status) interestVectors {
+	profileVec := textvec.Vector{}
+	b.builder.AddText(profileVec, textvec.StripHTML(crawler.ProfileNote(account.Note)), weightOwnBio)
+	b.builder.AddText(profileVec, account.DisplayName, weightOwnName)
 	for _, field := range account.Fields {
-		b.builder.AddText(vec, textvec.StripHTML(field.Value), weightOwnField)
+		b.builder.AddText(profileVec, textvec.StripHTML(field.Value), weightOwnField)
 	}
+	textvec.Normalize(profileVec)
+
+	contentVec := textvec.Vector{}
 	for _, status := range statuses {
-		b.builder.AddText(vec, textvec.StripHTML(status.Content), weightOwnStatus)
+		b.builder.AddText(contentVec, textvec.StripHTML(crawler.StatusContent(status.Content)), weightOwnStatus)
 		if status.Reblog != nil {
-			// Boosted content is an active endorsement of another
-			// account's post and feeds the interest vector.
-			b.builder.AddText(vec, textvec.StripHTML(status.Reblog.Content), weightBoostContent)
+			// Boosted toots are content too: an active endorsement.
+			reblogText := textvec.StripHTML(crawler.StatusContent(status.Reblog.Content))
+			b.builder.AddText(contentVec, reblogText, weightOwnStatus)
 		}
 	}
-	followWeight := weightFollowBio / math.Sqrt(math.Max(minFollowDivisor, float64(len(following))))
-	for _, followed := range following {
-		b.builder.AddText(vec, textvec.StripHTML(followed.Note), followWeight)
+	textvec.Normalize(contentVec)
+
+	limit := b.cfg.Profile.MaxInterests
+	return interestVectors{
+		profileWords: textvec.Top(profileVec, limit),
+		contentWords: textvec.Top(contentVec, limit),
+		profileTags:  capTags(profileTagNames(account), limit),
+		contentTags:  collectHashtags(statuses, limit),
 	}
-	textvec.Normalize(vec)
-	return textvec.Top(vec, b.cfg.Profile.MaxInterests)
+}
+
+// capTags caps a tag list at limit (no cap when limit <= 0).
+func capTags(tags []string, limit int) []string {
+	if limit > 0 && len(tags) > limit {
+		return tags[:limit]
+	}
+	return tags
+}
+
+// profileTagNames extracts the hashtags linked in the raw profile HTML
+// (bio and field values) of the owner's API account.
+func profileTagNames(account crawler.Account) []string {
+	tags := crawler.ExtractTags(crawler.ProfileNote(account.Note))
+	for _, field := range account.Fields {
+		tags = append(tags, crawler.ExtractTags(field.Value)...)
+	}
+	return tags
 }
 
 // resolveAccts resolves a list of API accounts to fully qualified accts.
@@ -178,19 +209,16 @@ func resolveAccts(accounts []crawler.Account, homeDomain string) []string {
 	return accts
 }
 
-// collectHashtags gathers the hashtags of the owner's own statuses (not the
-// tags of boosted accounts), counted by frequency, sorted by count descending
-// (ties alphabetically), lowercased and capped at limit (no cap when
-// limit <= 0).
+// collectHashtags gathers the hashtags of the owner's own and boosted
+// statuses, counted by frequency, sorted by count descending (ties
+// alphabetically), lowercased and capped at limit (no cap when limit <= 0).
 func collectHashtags(statuses []crawler.Status, limit int) []string {
 	counts := make(map[string]int)
 	for _, status := range statuses {
-		for _, tag := range status.Tags {
-			name := strings.ToLower(strings.TrimSpace(tag.Name))
-			if name == "" {
-				continue
-			}
-			counts[name]++
+		countTags(counts, status.Tags)
+		if status.Reblog != nil {
+			// Boosted toots are content too: their tags count as well.
+			countTags(counts, status.Reblog.Tags)
 		}
 	}
 	type counted struct {
@@ -217,16 +245,15 @@ func collectHashtags(statuses []crawler.Status, limit int) []string {
 	return hashtags
 }
 
-// filterTags drops hashtags that tokenize to nothing (too short, pure
-// numbers, stopwords or noise words), reusing the builder's token rules.
-func filterTags(builder *textvec.Builder, tags []string) []string {
-	kept := make([]string, 0, len(tags))
+// countTags adds the lowercased, non-empty tag names to the frequency map.
+func countTags(counts map[string]int, tags []crawler.Tag) {
 	for _, tag := range tags {
-		if len(builder.Tokens(tag)) > 0 {
-			kept = append(kept, tag)
+		name := strings.ToLower(strings.TrimSpace(tag.Name))
+		if name == "" {
+			continue
 		}
+		counts[name]++
 	}
-	return kept
 }
 
 // createStubs creates stub profiles for the accounts in the owner's network
@@ -285,26 +312,34 @@ func meBody(owner *model.Me) string {
 	fmt.Fprintf(&buf, "- Profile: %s\n", owner.URL)
 	fmt.Fprintf(&buf, "- Following: %d, Followers: %d\n", owner.FollowingCount, owner.FollowersCount)
 	fmt.Fprintf(&buf, "- Boosted accounts: %d, mentioned accounts: %d\n", len(owner.Boosted), len(owner.Mentioned))
-	if len(owner.Interests) > 0 {
-		buf.WriteString("\n## Interests\n\n")
-		for _, keyword := range owner.Interests {
-			fmt.Fprintf(&buf, "- %s (%.2f)\n", keyword.Term, keyword.Weight)
-		}
-	}
+	writeKeywordSection(&buf, "Interests (profile)", owner.Keywords)
+	writeKeywordSection(&buf, "Interests (toots)", owner.ContentKeywords)
+	writeHashtagSection(&buf, "Profile hashtags", owner.Instance, owner.ProfileTags)
+	writeHashtagSection(&buf, "Hashtags (toots)", owner.Instance, owner.Hashtags)
 	writeAcctSection(&buf, "Boosted", owner.Boosted)
 	writeAcctSection(&buf, "Mentioned", owner.Mentioned)
-	writeHashtagSection(&buf, owner.Instance, owner.Hashtags)
 	buf.WriteString(storage.RenderDatesTable([][2]string{{"Updated", owner.Updated}}))
 	return buf.String()
 }
 
-// writeHashtagSection appends the top hashtags, each linked to its tag page
-// on the owner's instance.
-func writeHashtagSection(buf *strings.Builder, instance string, hashtags []string) {
+// writeKeywordSection appends a weighted term list section, if any.
+func writeKeywordSection(buf *strings.Builder, title string, keywords []model.Keyword) {
+	if len(keywords) == 0 {
+		return
+	}
+	fmt.Fprintf(buf, "\n## %s\n\n", title)
+	for _, keyword := range keywords {
+		fmt.Fprintf(buf, "- %s (%.2f)\n", keyword.Term, keyword.Weight)
+	}
+}
+
+// writeHashtagSection appends the top hashtags of one section, each linked
+// to its tag page on the owner's instance.
+func writeHashtagSection(buf *strings.Builder, title, instance string, hashtags []string) {
 	if len(hashtags) == 0 {
 		return
 	}
-	fmt.Fprintf(buf, "\n## Hashtags\n\n")
+	fmt.Fprintf(buf, "\n## %s\n\n", title)
 	for idx, tag := range hashtags {
 		if idx >= maxDisplayedHashtags {
 			break

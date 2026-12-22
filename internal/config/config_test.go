@@ -1,6 +1,8 @@
 package config_test
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -22,6 +24,7 @@ func clearEnv(t *testing.T) {
 		"PROFILE_STATUSES_LIMIT", "PROFILE_CONNECTIONS_LIMIT", "PROFILE_MAX_INTERESTS",
 		"PROFILE_CREATE_STUBS",
 		"MATCH_LANGUAGES", "MATCH_MIN_SCORE", "MATCH_TOP_N", "MATCH_HIGHLIGHT_SCORE",
+		"TEXT_EXTRA_STOPWORDS", "TEXT_DICT_DIR",
 		"TELEGRAM_TOKEN", "TELEGRAM_CHAT_ID",
 	}
 	for _, key := range keys {
@@ -218,5 +221,34 @@ func TestBlacklisted(t *testing.T) {
 	}
 	if empty.Blacklisted("trolls.example") {
 		t.Errorf("empty blacklist must not match")
+	}
+}
+
+func TestLoadDictDir(t *testing.T) {
+	clearEnv(t)
+	dir := t.TempDir()
+	t.Setenv("TEXT_DICT_DIR", dir)
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatalf("Load failed: %v", err)
+	}
+	if cfg.Text.DictDir != dir {
+		t.Errorf("DictDir: expected %q, got %q", dir, cfg.Text.DictDir)
+	}
+}
+
+func TestLoadDictDirInvalid(t *testing.T) {
+	clearEnv(t)
+	file := filepath.Join(t.TempDir(), "words.txt")
+	if err := os.WriteFile(file, []byte("word\n"), 0o644); err != nil {
+		t.Fatalf("write file: %v", err)
+	}
+	t.Setenv("TEXT_DICT_DIR", file)
+	if _, err := config.Load(); err == nil {
+		t.Errorf("expected error when TEXT_DICT_DIR is a file")
+	}
+	t.Setenv("TEXT_DICT_DIR", filepath.Join(file, "missing"))
+	if _, err := config.Load(); err == nil {
+		t.Errorf("expected error when TEXT_DICT_DIR does not exist")
 	}
 }

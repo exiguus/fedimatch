@@ -29,15 +29,31 @@ type mapFrontmatter struct {
 	Generated string `json:"generated" yaml:"generated"`
 }
 
-// scoreRow is a user with its match score, used in ranking tables.
+// componentRow is one weighted similarity component (category x section)
+// in the matches detail table.
+type componentRow struct {
+	Category     string
+	Section      string
+	Cosine       float64
+	Weight       float64
+	Contribution float64
+}
+
+// scoreRow is a user with its match score, used in ranking tables. The
+// similarity fields carry the 2x2 breakdown (categories words/hashtags,
+// sections profile/content) when a breakdown is available.
 type scoreRow struct {
-	Acct     string
-	Name     string
-	File     string
-	Instance string
-	URL      string
-	Score    float64
-	HasScore bool
+	Acct       string
+	Name       string
+	File       string
+	Instance   string
+	URL        string
+	Score      float64
+	HasScore   bool
+	Similarity float64
+	Words      float64
+	Tags       float64
+	Components []componentRow
 }
 
 // userRow is a user in the list and instance pages.
@@ -122,7 +138,8 @@ type indexPage struct {
 // userListPage is the data of the users index page.
 type userListPage struct {
 	pageBase
-	Users []userRow
+	Users        []userRow
+	CrawledCount int
 }
 
 // userPage is the data of a single user profile page.
@@ -138,12 +155,14 @@ type userPage struct {
 	Following    connectionList
 	Followers    connectionList
 	Tags         []tagLink
+	ProfileTags  []tagLink
 }
 
 // instanceListPage is the data of the instances index page.
 type instanceListPage struct {
 	pageBase
-	Instances []instanceRow
+	Instances    []instanceRow
+	CrawledCount int
 }
 
 // instancePage is the data of a single instance page.
@@ -181,6 +200,30 @@ type matchesPage struct {
 	Top     []scoreRow
 }
 
+// countCrawledUsers returns the number of fully crawled (non-stub) user
+// profiles.
+func countCrawledUsers(users []*model.User) int {
+	count := 0
+	for _, user := range users {
+		if !user.Stub {
+			count++
+		}
+	}
+	return count
+}
+
+// countCrawledInstances returns the number of instances the crawler actually
+// visited (any crawl status beyond the discovered stub).
+func countCrawledInstances(instances []*model.Instance) int {
+	count := 0
+	for _, instance := range instances {
+		if instance.CrawlStatus != "" && instance.CrawlStatus != model.StatusDiscovered {
+			count++
+		}
+	}
+	return count
+}
+
 // displayName returns the display name of a user, falling back to the acct.
 func displayName(user *model.User) string {
 	if user.DisplayName != "" {
@@ -190,20 +233,36 @@ func displayName(user *model.User) string {
 }
 
 // buildScoreRows builds the ranking rows for all users, sorted by score
-// (highest first, acct as tie-break).
-func buildScoreRows(users []*model.User, scores map[string]float64) []scoreRow {
+// (highest first, acct as tie-break). breakdowns maps user accts to their
+// similarity breakdown (may be nil).
+func buildScoreRows(
+	users []*model.User,
+	scores map[string]float64,
+	breakdowns map[string]model.Breakdown,
+) []scoreRow {
 	rows := make([]scoreRow, 0, len(users))
 	for _, user := range users {
 		score, found := scores[user.Acct]
-		rows = append(rows, scoreRow{
-			Acct:     user.Acct,
-			Name:     displayName(user),
-			File:     storage.SanitizeName(user.Acct),
-			Instance: user.Instance,
-			URL:      user.URL,
-			Score:    score,
-			HasScore: found,
-		})
+		row := scoreRow{
+			Acct:       user.Acct,
+			Name:       displayName(user),
+			File:       storage.SanitizeName(user.Acct),
+			Instance:   user.Instance,
+			URL:        user.URL,
+			Score:      score,
+			HasScore:   found,
+			Similarity: 0,
+			Words:      0,
+			Tags:       0,
+			Components: nil,
+		}
+		if breakdown, ok := breakdowns[user.Acct]; ok {
+			row.Similarity = breakdown.Similarity
+			row.Words = breakdown.CategorySubtotal(model.CategoryWords)
+			row.Tags = breakdown.CategorySubtotal(model.CategoryHashtags)
+			row.Components = componentRows(breakdown.Components)
+		}
+		rows = append(rows, row)
 	}
 	sort.Slice(rows, func(first, second int) bool {
 		if rows[first].Score != rows[second].Score {
@@ -211,6 +270,21 @@ func buildScoreRows(users []*model.User, scores map[string]float64) []scoreRow {
 		}
 		return rows[first].Acct < rows[second].Acct
 	})
+	return rows
+}
+
+// componentRows converts model components to template rows.
+func componentRows(components []model.Component) []componentRow {
+	rows := make([]componentRow, 0, len(components))
+	for _, component := range components {
+		rows = append(rows, componentRow{
+			Category:     component.Category,
+			Section:      component.Section,
+			Cosine:       component.Cosine,
+			Weight:       component.Weight,
+			Contribution: component.Contribution(),
+		})
+	}
 	return rows
 }
 
