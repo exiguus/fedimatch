@@ -96,7 +96,11 @@ All core packages are implemented, tested and lint-clean:
   Downloaded avatars from `<data>/avatars/` are copied into the site.
   User pages carry OpenGraph meta tags (og:title, og:image = avatar,
   og:url; absolute URLs built from `WEB_BASE_URL`) so Telegram link
-  previews render the match's profile picture.
+  previews render the match's profile picture. Every page's head carries
+  `<meta name="robots" content="noindex, nofollow, noarchive">`, a generator
+  meta and a date meta with the generation timestamp (same value as the
+  footer). The generator string and the crawler User-Agent default both
+  come from the identity constants in `internal/version`.
   Rebuilds the directory from scratch each run (stale pages disappear);
   raw HTML in bios is omitted. Users with a match score >=
   `MATCH_HIGHLIGHT_SCORE` (default 0.8) are highlighted.
@@ -137,6 +141,7 @@ All core packages are implemented, tested and lint-clean:
 | `internal/sitegen/` | Static website generator. |
 | `internal/storage/` | Markdown + YAML frontmatter persistence. |
 | `internal/textvec/` | Token vectors, cosine similarity, HTML stripping, dictionary loader (`dict/` word lists). |
+| `internal/version/` | Application identity constants (module path, name, version) shared by the crawler User-Agent default (internal/config) and the site's meta generator tag (internal/sitegen). Bump `Version` on release; keep `Module` in sync with go.mod. |
 | `scripts/` | Host cron job scripts (`daily-pipeline.sh`, `daily-notify.sh`, `weekly-profile.sh`, `lib.sh`) + `crontab.example` + `dict-update.sh` (dictionary update from external lists). |
 | `.env` | **Gitignored.** All sensitive configuration — never commit. |
 | `.env.example` | Committed sample of `.env` with placeholders — keep in sync. |

@@ -418,6 +418,23 @@ func TestGenerateEmptyData(t *testing.T) {
 	assertContains(t, maps, "Fediverse maps")
 }
 
+func TestGenerateHeadMeta(t *testing.T) {
+	t.Parallel()
+	store := newTestStore(t)
+	generator := sitegen.NewGeneratorWithClock(store, testLogger(), fixedNow, testHighlightMinScore, testBaseURL)
+	if err := generator.Generate(nil, nil); err != nil {
+		t.Fatalf("generate: %v", err)
+	}
+	// Every page shares the head block: robots directives, generator and the
+	// creation date (fixedNow formats as "2026-02-05 12:00 UTC").
+	for _, page := range []string{"index.html", "maps.html"} {
+		content := readSiteFile(t, store, page)
+		assertContains(t, content, `<meta name="robots" content="noindex, nofollow, noarchive">`)
+		assertContains(t, content, `<meta name="generator" content="fedimatch/0.1">`)
+		assertContains(t, content, `<meta name="date" content="2026-02-05 12:00 UTC">`)
+	}
+}
+
 func TestGenerateRemovesStaleFiles(t *testing.T) {
 	store := newTestStore(t)
 	writeFixtures(t, store)

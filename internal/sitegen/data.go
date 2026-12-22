@@ -13,10 +13,12 @@ import (
 // the title, the relative root prefix and the generation timestamp.
 // OGTitle, OGImage and OGURL feed the OpenGraph meta tags that link
 // previews (e.g. Telegram) read; they stay empty except on user profiles.
+// Generator feeds the meta generator tag and comes from internal/version.
 type pageBase struct {
 	Title     string
 	Root      string
 	Generated string
+	Generator string
 	OGTitle   string
 	OGImage   string
 	OGURL     string

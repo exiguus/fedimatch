@@ -16,6 +16,9 @@ const pageTemplates = `
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow, noarchive">
+<meta name="generator" content="{{ .Generator }}">
+<meta name="date" content="{{ .Generated }}">
 <title>{{ .Title }} · fedimatch</title>
 {{ if .OGTitle }}<meta property="og:title" content="{{ .OGTitle }}">
 {{ end }}{{ if .OGImage }}<meta property="og:image" content="{{ .OGImage }}">
@@ -41,8 +44,7 @@ const pageTemplates = `
 {{ end }}
 {{ define "index" }}{{ template "head" . }}
 <h1>fedimatch</h1>
-<p>A gentle fediverse crawler and matching bot. Crawling respects
-robots.txt, uses delays and hard request limits, and never paginates.</p>
+<p>A gentle fediverse crawler and matching bot. That send you follow recommendations.</p>
 {{ if .Owner }}
 <section class="card">
 <h2>Owner profile</h2>

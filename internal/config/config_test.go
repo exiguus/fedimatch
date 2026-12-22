@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/exiguus/fedimatch/internal/config"
+	"github.com/exiguus/fedimatch/internal/version"
 )
 
 // clearEnv sets all known keys to empty (which means "use default").
@@ -62,6 +63,9 @@ func TestLoadDefaults(t *testing.T) {
 	if cfg.Crawl.MaxDeniedPerHost != 3 {
 		t.Errorf("MaxDeniedPerHost: expected 3, got %d", cfg.Crawl.MaxDeniedPerHost)
 	}
+	if cfg.Crawl.UserAgent != version.UserAgent {
+		t.Errorf("UserAgent: expected version default %q, got %q", version.UserAgent, cfg.Crawl.UserAgent)
+	}
 	if !cfg.Crawl.SkipBots || !cfg.Crawl.FetchConnections || !cfg.Profile.CreateStubs {
 		t.Errorf("expected boolean defaults to be true: %+v", cfg.Crawl)
 	}
@@ -84,6 +88,7 @@ func TestLoadOverrides(t *testing.T) {
 	t.Setenv("CRAWL_MAX_INSTANCES_PER_RUN", "3")
 	t.Setenv("MATCH_LANGUAGES", "en, fr ,de")
 	t.Setenv("MATCH_MIN_SCORE", "0.25")
+	t.Setenv("CRAWL_USER_AGENT", "test-agent/1.0")
 
 	cfg, err := config.Load()
 	if err != nil {
@@ -95,6 +100,9 @@ func TestLoadOverrides(t *testing.T) {
 	}
 	if cfg.Crawl.Delay != 7500*time.Millisecond {
 		t.Errorf("Delay: expected 7.5s, got %v", cfg.Crawl.Delay)
+	}
+	if cfg.Crawl.UserAgent != "test-agent/1.0" {
+		t.Errorf("UserAgent: expected env override, got %q", cfg.Crawl.UserAgent)
 	}
 	if cfg.Crawl.SkipBots {
 		t.Errorf("SkipBots: expected false")

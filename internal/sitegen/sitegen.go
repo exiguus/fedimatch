@@ -17,6 +17,7 @@ import (
 
 	"github.com/exiguus/fedimatch/internal/model"
 	"github.com/exiguus/fedimatch/internal/storage"
+	"github.com/exiguus/fedimatch/internal/version"
 )
 
 const (
@@ -259,6 +260,7 @@ func (g *Generator) writeIndex(tmpl *template.Template, data *siteData) error {
 			Title:     "Overview",
 			Root:      "",
 			Generated: data.generated,
+			Generator: version.Generator,
 			OGTitle:   "",
 			OGImage:   "",
 			OGURL:     "",
@@ -283,6 +285,7 @@ func (g *Generator) writeUsers(tmpl *template.Template, data *siteData) error {
 			Title:     "Users",
 			Root:      rootPrefixUp,
 			Generated: data.generated,
+			Generator: version.Generator,
 			OGTitle:   "",
 			OGImage:   "",
 			OGURL:     "",
@@ -314,6 +317,7 @@ func (g *Generator) writeUserPage(tmpl *template.Template, data *siteData, user 
 			Title:     displayName(user),
 			Root:      rootPrefixUp,
 			Generated: data.generated,
+			Generator: version.Generator,
 			OGTitle:   displayName(user),
 			OGImage:   g.absoluteURL(avatarPath),
 			OGURL:     g.absoluteURL(relPath),
@@ -353,6 +357,7 @@ func (g *Generator) writeInstances(tmpl *template.Template, data *siteData) erro
 			Title:     "Instances",
 			Root:      rootPrefixUp,
 			Generated: data.generated,
+			Generator: version.Generator,
 			OGTitle:   "",
 			OGImage:   "",
 			OGURL:     "",
@@ -382,6 +387,7 @@ func (g *Generator) writeInstancePage(
 			Title:     instance.Domain,
 			Root:      rootPrefixUp,
 			Generated: data.generated,
+			Generator: version.Generator,
 			OGTitle:   "",
 			OGImage:   "",
 			OGURL:     "",
@@ -437,6 +443,7 @@ func (g *Generator) writeMaps(tmpl *template.Template, data *siteData) error {
 			Title:     "Maps",
 			Root:      "",
 			Generated: data.generated,
+			Generator: version.Generator,
 			OGTitle:   "",
 			OGImage:   "",
 			OGURL:     "",
@@ -472,6 +479,7 @@ func (g *Generator) writeMapSubPage(
 			Title:     title,
 			Root:      rootPrefixUp,
 			Generated: data.generated,
+			Generator: version.Generator,
 			OGTitle:   "",
 			OGImage:   "",
 			OGURL:     "",
@@ -544,6 +552,7 @@ func (g *Generator) writeMatches(tmpl *template.Template, data *siteData) error 
 			Title:     "Matches",
 			Root:      "",
 			Generated: data.generated,
+			Generator: version.Generator,
 			OGTitle:   "",
 			OGImage:   "",
 			OGURL:     "",

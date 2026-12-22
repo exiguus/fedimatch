@@ -1,10 +1,10 @@
 # fedimatch
 
-Gentle fediverse crawler and matching bot, written in Go. It builds an
-interest profile of your fediverse account, politely crawls instances to
-discover people you might want to follow, matches them against your interests,
-sends you **one match per day via Telegram** (12:00 noon) and generates a
-static website from all collected data.
+Gentle fediverse crawler and matching bot that sends you follow recommendations,
+written in Go. It builds an interest profile of your fediverse account, politely
+crawls instances to discover people you might want to follow, matches them
+against your interests, sends you **one match per day via Telegram** (12:00
+noon) and generates a static website from all collected data.
 
 See [AGENT.md](AGENT.md) for the working agreement (conventions, domain rules),
 [PLAYBOOK.md](PLAYBOOK.md) for the mission and decision log, and

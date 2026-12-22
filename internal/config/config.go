@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/exiguus/fedimatch/internal/model"
+	"github.com/exiguus/fedimatch/internal/version"
 )
 
 // Hard caps for crawling gentleness (see AGENT.md). Configuration may lower
@@ -40,7 +41,7 @@ const (
 	defaultCrawlConnections    = 5
 	defaultCrawlMaxPeers       = 50
 	defaultCrawlTimeout        = 15 * time.Second
-	defaultCrawlUserAgent      = "fedimatch/0.1 (+https://github.com/exiguus/fedimatch)"
+	defaultCrawlUserAgent      = version.UserAgent
 	defaultIgnoreRobotsOwn     = true
 	defaultProfileStatuses     = 40
 	defaultProfileConnections  = 80
