@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -52,6 +53,18 @@ func testFullConfig() config.Config {
 // fakeMastodon returns a handler simulating a Mastodon instance. The robots
 // body can be customized (empty means allow all).
 func fakeMastodon(t *testing.T, robotsBody string) *httptest.Server {
+	t.Helper()
+	return fakeMastodonWithHooks(t, robotsBody, nil)
+}
+
+// fakeHooks counts and controls selected fake server endpoints in tests.
+type fakeHooks struct {
+	avatarHits *atomic.Int32
+	avatarCode *atomic.Int32
+}
+
+// fakeMastodonWithHooks is fakeMastodon with optional endpoint hooks.
+func fakeMastodonWithHooks(t *testing.T, robotsBody string, hooks *fakeHooks) *httptest.Server {
 	t.Helper()
 	mux := http.NewServeMux()
 	mux.HandleFunc("/robots.txt", func(writer http.ResponseWriter, req *http.Request) {
@@ -130,6 +143,13 @@ func fakeMastodon(t *testing.T, robotsBody string) *httptest.Server {
 		_ = json.NewEncoder(writer).Encode([]any{})
 	})
 	mux.HandleFunc("/avatar.png", func(writer http.ResponseWriter, req *http.Request) {
+		if hooks != nil {
+			hooks.avatarHits.Add(1)
+			if code := hooks.avatarCode.Load(); code != 0 && code != http.StatusOK {
+				writer.WriteHeader(int(code))
+				return
+			}
+		}
 		writer.Header().Set("Content-Type", "image/png")
 		_, _ = writer.Write([]byte("fake-png-bytes"))
 	})
@@ -485,5 +505,152 @@ func TestCrawlRunUserAvatar(t *testing.T) {
 	}
 	if string(data) != "fake-png-bytes" {
 		t.Errorf("unexpected avatar content: %q", data)
+	}
+}
+
+// avatarCacheSetup builds a counted fake server, a store and a run function
+// with a mutable clock and the given cache TTL.
+func avatarCacheSetup(
+	t *testing.T,
+	ttl time.Duration,
+) (*atomic.Int32, *atomic.Int32, *storage.Store, *time.Time, func(), string) {
+	t.Helper()
+	hits := &atomic.Int32{}
+	code := &atomic.Int32{}
+	server := fakeMastodonWithHooks(t, "", &fakeHooks{avatarHits: hits, avatarCode: code})
+	domain := strings.TrimPrefix(server.URL, "http://")
+	store := setupCrawlStore(t, domain)
+	cfg := testFullConfig()
+	cfg.Crawl.CacheTTL = ttl
+	// The queue prioritizes never-crawled discovery stubs; raise the caps so
+	// the recrawl of the fake instance is reached in later runs.
+	cfg.Crawl.MaxInstancesPerRun = 10
+	cfg.Crawl.RequestBudget = 100
+	now := fixedNow()
+	run := func() {
+		client := crawler.NewClientWithScheme(cfg.Crawl, testLogger(), "http")
+		runner := crawler.NewRunnerWithClient(cfg, store, testLogger(), client, func() time.Time { return now })
+		if _, err := runner.Run(context.Background()); err != nil {
+			t.Fatalf("Run failed: %v", err)
+		}
+	}
+	return hits, code, store, &now, run, domain
+}
+
+func loadAlice(t *testing.T, store *storage.Store, domain string) *model.User {
+	t.Helper()
+	alice, _, err := store.LoadUser("alice@" + domain)
+	if err != nil || alice == nil {
+		t.Fatalf("LoadUser failed: %v", err)
+	}
+	return alice
+}
+
+func TestCrawlAvatarCacheFresh(t *testing.T) {
+	t.Parallel()
+	hits, _, store, now, run, domain := avatarCacheSetup(t, 672*time.Hour)
+	run()
+	if hits.Load() != 1 {
+		t.Fatalf("expected 1 avatar fetch, got %d", hits.Load())
+	}
+	alice := loadAlice(t, store, domain)
+	if alice.AvatarFetchedAt != fixedNow().UTC().Format(time.RFC3339) {
+		t.Errorf("expected fetch timestamp recorded, got %q", alice.AvatarFetchedAt)
+	}
+
+	// Advance past the recrawl interval (168h) but within the cache TTL:
+	// the user is recrawled, the avatar is not refetched.
+	*now = now.Add(200 * time.Hour)
+	run()
+	if hits.Load() != 1 {
+		t.Errorf("expected fresh avatar cache to avoid refetch, got %d hits", hits.Load())
+	}
+	alice = loadAlice(t, store, domain)
+	if alice.AvatarFetchedAt != fixedNow().UTC().Format(time.RFC3339) {
+		t.Errorf("expected fetch timestamp unchanged, got %q", alice.AvatarFetchedAt)
+	}
+}
+
+func TestCrawlAvatarCacheExpiry(t *testing.T) {
+	t.Parallel()
+	hits, _, store, now, run, domain := avatarCacheSetup(t, 672*time.Hour)
+	run()
+	*now = now.Add(700 * time.Hour)
+	run()
+	if hits.Load() != 2 {
+		t.Errorf("expected refetch after TTL, got %d hits", hits.Load())
+	}
+	alice := loadAlice(t, store, domain)
+	want := fixedNow().Add(700 * time.Hour).UTC().Format(time.RFC3339)
+	if alice.AvatarFetchedAt != want {
+		t.Errorf("expected refreshed fetch timestamp %q, got %q", want, alice.AvatarFetchedAt)
+	}
+}
+
+func TestCrawlAvatarCacheFailureKeepsCached(t *testing.T) {
+	t.Parallel()
+	hits, code, store, now, run, domain := avatarCacheSetup(t, 672*time.Hour)
+	run()
+	*now = now.Add(700 * time.Hour)
+	code.Store(http.StatusInternalServerError)
+	run() // avatar failure must not abort the crawl
+	if hits.Load() != 2 {
+		t.Errorf("expected exactly one refresh attempt, got %d hits", hits.Load())
+	}
+	alice := loadAlice(t, store, domain)
+	if alice.Avatar == "" {
+		t.Errorf("expected cached avatar to be kept")
+	}
+	if alice.AvatarFetchedAt != fixedNow().UTC().Format(time.RFC3339) {
+		t.Errorf("expected old fetch timestamp kept, got %q", alice.AvatarFetchedAt)
+	}
+	data, err := os.ReadFile(filepath.Join(store.AvatarsDir(), alice.Avatar))
+	if err != nil {
+		t.Fatalf("read cached avatar: %v", err)
+	}
+	if string(data) != "fake-png-bytes" {
+		t.Errorf("expected cached avatar content kept, got %q", data)
+	}
+}
+
+func TestCrawlDeniedHostSkipped(t *testing.T) {
+	t.Parallel()
+	var hits atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, req *http.Request) {
+		hits.Add(1)
+		if req.URL.Path == "/robots.txt" {
+			_, _ = writer.Write([]byte("User-agent: *\nAllow: /\n"))
+			return
+		}
+		writer.WriteHeader(http.StatusForbidden)
+	}))
+	defer server.Close()
+	domain := strings.TrimPrefix(server.URL, "http://")
+	store := setupCrawlStore(t, domain)
+	cfg := testFullConfig()
+	cfg.Crawl.MaxDeniedPerHost = 2
+
+	client := crawler.NewClientWithScheme(cfg.Crawl, testLogger(), "http")
+	runner := crawler.NewRunnerWithClient(cfg, store, testLogger(), client, fixedNow)
+	report, err := runner.Run(context.Background())
+	if err != nil {
+		t.Fatalf("Run failed: %v", err)
+	}
+	if report.InstancesSkipped != 1 || report.InstancesVisited != 0 || report.ProfilesWritten != 0 {
+		t.Errorf("expected the instance to be skipped, got %+v", report)
+	}
+	// robots.txt + two instance-info attempts; everything else fast-fails.
+	if hits.Load() != 3 {
+		t.Errorf("expected 3 server hits, got %d", hits.Load())
+	}
+	inst, _, loadErr := store.LoadInstance(domain)
+	if loadErr != nil || inst == nil {
+		t.Fatalf("LoadInstance failed: %v", loadErr)
+	}
+	if inst.CrawlStatus != model.StatusError {
+		t.Errorf("expected status error, got %q", inst.CrawlStatus)
+	}
+	if !strings.Contains(inst.Notes, "too many access denied") {
+		t.Errorf("expected denied note, got %q", inst.Notes)
 	}
 }

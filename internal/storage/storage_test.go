@@ -29,6 +29,7 @@ func fullUser(acct string) model.User {
 		Instance:        model.DomainOf(acct, ""),
 		URL:             model.ProfileURL(acct),
 		Avatar:          "",
+		AvatarFetchedAt: "",
 		DisplayName:     "Alice",
 		Bio:             "photography and linux",
 		Fields:          []model.Field{{Name: "Pronouns", Value: "she/her"}},

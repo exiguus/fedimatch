@@ -41,6 +41,7 @@ maps/<domain>.md          one instance sub-map chart per reachable instance
 map-users.md              generated user map (sub-map overview links)
 maps/<acct>.md            one user sub-map chart per connected user
 avatars/<acct>.<ext>      downloaded user profile pictures (raster only)
+cache/robots/<host>.md    cached robots.txt per host (markdown + frontmatter)
 matches/latest.md         latest scored candidates
 matches/<date>_<acct>.md  sent-match history
 site/                     generated static website
@@ -168,6 +169,22 @@ containers via `docker compose run --rm --no-deps`.
 - Hard caps in code: **max 10 instances per run, max 10 users per instance**,
   never paginate (first page only). Configuration can lower, never raise them.
 - Instances are recrawled at most once per `CRAWL_RECRAWL_HOURS` (default 7 days).
+- **Fetch-once caching** (`CRAWL_CACHE_TTL_HOURS`, default 4 weeks): per run,
+  each robots.txt (per host) and each profile picture (per URL) is fetched at
+  most once, failures included. robots.txt responses are cached in
+  `cache/robots/<host>.md` and reused while fresh; a failed refresh keeps the
+  stale entry, a failed fetch (5xx, network) without an entry skips the
+  instance gently. **Any 4xx on robots.txt (except 429) is treated as "no
+  robots.txt": everything is allowed** and not persisted, so it is re-checked
+  next run. Avatars record their fetch time in the user profile
+  (`avatar_fetched_at`) and are not re-downloaded while fresh; on failure the
+  previous picture is kept. Set the TTL to `0` to disable the persistent
+  cache.
+- **Access-denied circuit breaker** (`CRAWL_MAX_DENIED_PER_HOST`, default 3):
+  a host answering too many requests with HTTP 401/403 is skipped for the
+  rest of the run — the instance crawl aborts early and further requests to
+  that host fail without hitting the server. Per-run only; the next run
+  retries. 429 keeps its rate-limit handling.
 - **Instance blacklist** (`CRAWL_INSTANCE_BLACKLIST`): comma-separated domain
   suffixes that are never crawled, profiled, mapped or matched. An entry
   blocks the domain **and all its subdomains** (`trolls.example` blocks

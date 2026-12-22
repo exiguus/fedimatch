@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/exiguus/fedimatch/internal/config"
 	"github.com/exiguus/fedimatch/internal/crawler"
+	"github.com/exiguus/fedimatch/internal/storage"
 )
 
 const (
@@ -30,6 +32,8 @@ func testCrawlConfig() config.CrawlConfig {
 		BetweenInstances:        0,
 		RequestBudget:           testBudget,
 		RecrawlInterval:         168 * time.Hour,
+		CacheTTL:                0,
+		MaxDeniedPerHost:        3,
 		StatusesPerUser:         5,
 		ConnectionsPerUser:      5,
 		MaxStoredPeers:          50,
@@ -288,5 +292,311 @@ func TestAvatarExtension(t *testing.T) {
 		if got := crawler.AvatarExtensionForTest(contentType); got != expected {
 			t.Errorf("avatarExtension(%q) = %q, expected %q", contentType, got, expected)
 		}
+	}
+}
+
+// robotsCacheServer is a test server with a controllable robots.txt endpoint
+// and a hit counter; any other path returns a small JSON document.
+type robotsCacheServer struct {
+	httpServer *httptest.Server
+	robotsHits atomic.Int32
+	robotsBody atomic.Value
+	robotsCode atomic.Int32
+}
+
+func newRobotsCacheServer(t *testing.T) *robotsCacheServer {
+	t.Helper()
+	server := &robotsCacheServer{
+		httpServer: nil,
+		robotsHits: atomic.Int32{},
+		robotsBody: atomic.Value{},
+		robotsCode: atomic.Int32{},
+	}
+	server.robotsBody.Store("User-agent: *\nAllow: /\n")
+	server.robotsCode.Store(int32(http.StatusOK))
+	server.httpServer = httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, req *http.Request) {
+		if req.URL.Path == "/robots.txt" {
+			server.robotsHits.Add(1)
+			if code := int(server.robotsCode.Load()); code != http.StatusOK {
+				writer.WriteHeader(code)
+				return
+			}
+			_, _ = writer.Write([]byte(server.robotsBody.Load().(string)))
+			return
+		}
+		_ = json.NewEncoder(writer).Encode(map[string]string{"ok": "true"})
+	}))
+	t.Cleanup(server.httpServer.Close)
+	return server
+}
+
+// newCachedClient returns a client with the persistent robots cache enabled
+// (one hour TTL).
+func newCachedClient(store *storage.Store, now func() time.Time) *crawler.Client {
+	cfg := testCrawlConfig()
+	cfg.CacheTTL = time.Hour
+	return crawler.NewClientWithCache(cfg, testLogger(), "http", store, now)
+}
+
+func TestRobotsCacheFreshEntryAvoidsRefetch(t *testing.T) {
+	t.Parallel()
+	server := newRobotsCacheServer(t)
+	store := storage.NewWithClock(t.TempDir(), fixedNow)
+	host := strings.TrimPrefix(server.httpServer.URL, "http://")
+
+	first := newCachedClient(store, fixedNow)
+	if _, err := first.GetText(context.Background(), server.httpServer.URL+"/api"); err != nil {
+		t.Fatalf("first fetch failed: %v", err)
+	}
+	if server.robotsHits.Load() != 1 {
+		t.Fatalf("expected 1 robots fetch, got %d", server.robotsHits.Load())
+	}
+	if _, err := os.Stat(store.RobotsCachePath(host)); err != nil {
+		t.Fatalf("expected persistent cache entry: %v", err)
+	}
+
+	// A new client (a new run) with the same store must not refetch.
+	second := newCachedClient(store, fixedNow)
+	if _, err := second.GetText(context.Background(), server.httpServer.URL+"/api"); err != nil {
+		t.Fatalf("second fetch failed: %v", err)
+	}
+	if server.robotsHits.Load() != 1 {
+		t.Errorf("expected fresh cache to avoid refetch, got %d hits", server.robotsHits.Load())
+	}
+}
+
+func TestRobotsCacheExpiryRefreshesAndReplaces(t *testing.T) {
+	t.Parallel()
+	server := newRobotsCacheServer(t)
+	store := storage.NewWithClock(t.TempDir(), fixedNow)
+	host := strings.TrimPrefix(server.httpServer.URL, "http://")
+	now := fixedNow()
+	clock := func() time.Time { return now }
+
+	first := newCachedClient(store, clock)
+	if _, err := first.GetText(context.Background(), server.httpServer.URL+"/api"); err != nil {
+		t.Fatalf("first fetch failed: %v", err)
+	}
+
+	now = now.Add(2 * time.Hour)
+	server.robotsBody.Store("User-agent: *\nDisallow: /private\n")
+	second := newCachedClient(store, clock)
+	if _, err := second.GetText(context.Background(), server.httpServer.URL+"/api"); err != nil {
+		t.Fatalf("refresh fetch failed: %v", err)
+	}
+	if server.robotsHits.Load() != 2 {
+		t.Errorf("expected refetch after TTL, got %d hits", server.robotsHits.Load())
+	}
+	raw, err := os.ReadFile(store.RobotsCachePath(host))
+	if err != nil {
+		t.Fatalf("read cache entry: %v", err)
+	}
+	if !strings.Contains(string(raw), "Disallow: /private") {
+		t.Errorf("expected cache entry to be replaced, got:\n%s", raw)
+	}
+}
+
+func TestRobotsCacheFailureKeepsStaleEntry(t *testing.T) {
+	t.Parallel()
+	server := newRobotsCacheServer(t)
+	store := storage.NewWithClock(t.TempDir(), fixedNow)
+	host := strings.TrimPrefix(server.httpServer.URL, "http://")
+	now := fixedNow()
+	clock := func() time.Time { return now }
+
+	first := newCachedClient(store, clock)
+	if _, err := first.GetText(context.Background(), server.httpServer.URL+"/api"); err != nil {
+		t.Fatalf("first fetch failed: %v", err)
+	}
+	before, err := os.ReadFile(store.RobotsCachePath(host))
+	if err != nil {
+		t.Fatalf("read cache entry: %v", err)
+	}
+
+	// Refresh fails: the stale entry must be kept and used.
+	now = now.Add(2 * time.Hour)
+	server.robotsCode.Store(int32(http.StatusInternalServerError))
+	second := newCachedClient(store, clock)
+	if _, fetchErr := second.GetText(context.Background(), server.httpServer.URL+"/api"); fetchErr != nil {
+		t.Errorf("expected stale cache to be used after failed refresh: %v", fetchErr)
+	}
+	if server.robotsHits.Load() != 2 {
+		t.Errorf("expected exactly one refresh attempt, got %d hits", server.robotsHits.Load())
+	}
+	after, err := os.ReadFile(store.RobotsCachePath(host))
+	if err != nil {
+		t.Fatalf("read cache entry: %v", err)
+	}
+	if string(before) != string(after) {
+		t.Errorf("expected cache entry to be kept unchanged")
+	}
+}
+
+func TestRobotsCacheFailureWithoutEntry(t *testing.T) {
+	t.Parallel()
+	server := newRobotsCacheServer(t)
+	server.robotsCode.Store(int32(http.StatusInternalServerError))
+	store := storage.NewWithClock(t.TempDir(), fixedNow)
+	host := strings.TrimPrefix(server.httpServer.URL, "http://")
+	client := newCachedClient(store, fixedNow)
+
+	for attempt := range 2 {
+		if _, err := client.GetText(context.Background(), server.httpServer.URL+"/api"); err == nil {
+			t.Errorf("attempt %d: expected error without cache entry", attempt)
+		}
+	}
+	if server.robotsHits.Load() != 1 {
+		t.Errorf("expected one fetch attempt per run, got %d hits", server.robotsHits.Load())
+	}
+	if _, err := os.Stat(store.RobotsCachePath(host)); !os.IsNotExist(err) {
+		t.Errorf("expected no cache entry for failed fetches")
+	}
+}
+
+func TestRobotsCacheMissingNotPersisted(t *testing.T) {
+	t.Parallel()
+	server := newRobotsCacheServer(t)
+	server.robotsCode.Store(int32(http.StatusNotFound))
+	store := storage.NewWithClock(t.TempDir(), fixedNow)
+	host := strings.TrimPrefix(server.httpServer.URL, "http://")
+
+	first := newCachedClient(store, fixedNow)
+	if _, err := first.GetText(context.Background(), server.httpServer.URL+"/api"); err != nil {
+		t.Fatalf("missing robots.txt must allow everything: %v", err)
+	}
+	if _, err := os.Stat(store.RobotsCachePath(host)); !os.IsNotExist(err) {
+		t.Errorf("expected missing robots.txt not to be persisted")
+	}
+	// A new run fetches again: missing results are not cached persistently.
+	second := newCachedClient(store, fixedNow)
+	if _, err := second.GetText(context.Background(), server.httpServer.URL+"/api"); err != nil {
+		t.Fatalf("second fetch failed: %v", err)
+	}
+	if server.robotsHits.Load() != 2 {
+		t.Errorf("expected refetch of missing robots.txt, got %d hits", server.robotsHits.Load())
+	}
+}
+
+func TestRobotsCacheClientErrorAllowsAll(t *testing.T) {
+	t.Parallel()
+	for _, code := range []int{http.StatusUnauthorized, http.StatusForbidden} {
+		t.Run(http.StatusText(code), func(t *testing.T) {
+			t.Parallel()
+			server := newRobotsCacheServer(t)
+			server.robotsCode.Store(int32(code))
+			store := storage.NewWithClock(t.TempDir(), fixedNow)
+			host := strings.TrimPrefix(server.httpServer.URL, "http://")
+
+			first := newCachedClient(store, fixedNow)
+			for attempt := range 2 {
+				if _, err := first.GetText(context.Background(), server.httpServer.URL+"/api"); err != nil {
+					t.Fatalf("attempt %d: client error on robots.txt must allow all: %v", attempt, err)
+				}
+			}
+			if server.robotsHits.Load() != 1 {
+				t.Errorf("expected fetch-once per run, got %d hits", server.robotsHits.Load())
+			}
+			if _, err := os.Stat(store.RobotsCachePath(host)); !os.IsNotExist(err) {
+				t.Errorf("expected client-error robots.txt not to be persisted")
+			}
+			// A new run fetches again: client-error results are not cached persistently.
+			second := newCachedClient(store, fixedNow)
+			if _, err := second.GetText(context.Background(), server.httpServer.URL+"/api"); err != nil {
+				t.Fatalf("second run failed: %v", err)
+			}
+			if server.robotsHits.Load() != 2 {
+				t.Errorf("expected refetch in new run, got %d hits", server.robotsHits.Load())
+			}
+		})
+	}
+}
+
+func TestRobotsCacheRateLimitedStaysFailure(t *testing.T) {
+	t.Parallel()
+	server := newRobotsCacheServer(t)
+	server.robotsCode.Store(int32(http.StatusTooManyRequests))
+	store := storage.NewWithClock(t.TempDir(), fixedNow)
+	host := strings.TrimPrefix(server.httpServer.URL, "http://")
+	client := newCachedClient(store, fixedNow)
+
+	for attempt := range 2 {
+		if _, err := client.GetText(context.Background(), server.httpServer.URL+"/api"); err == nil {
+			t.Errorf("attempt %d: expected 429 on robots.txt to stay a failure", attempt)
+		}
+	}
+	if server.robotsHits.Load() != 1 {
+		t.Errorf("expected one fetch attempt per run, got %d hits", server.robotsHits.Load())
+	}
+	if _, err := os.Stat(store.RobotsCachePath(host)); !os.IsNotExist(err) {
+		t.Errorf("expected no cache entry for rate-limited fetches")
+	}
+}
+
+func TestClientDeniedHostSkipped(t *testing.T) {
+	t.Parallel()
+	var hits atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, req *http.Request) {
+		hits.Add(1)
+		if req.URL.Path == "/robots.txt" {
+			_, _ = writer.Write([]byte("User-agent: *\nAllow: /\n"))
+			return
+		}
+		writer.WriteHeader(http.StatusForbidden)
+	}))
+	defer server.Close()
+
+	client := newTestClient(t, func(cfg *config.CrawlConfig) { cfg.MaxDeniedPerHost = 2 })
+
+	// The first denial is below the threshold: a plain status error.
+	_, firstErr := client.GetText(context.Background(), server.URL+"/api/1")
+	var deniedErr *crawler.HostDeniedError
+	if firstErr == nil || errors.As(firstErr, &deniedErr) {
+		t.Fatalf("first denial must stay a plain status error, got %v", firstErr)
+	}
+	// The second denial reaches the threshold and skips the host.
+	_, secondErr := client.GetText(context.Background(), server.URL+"/api/2")
+	if !errors.As(secondErr, &deniedErr) {
+		t.Fatalf("second denial must skip the host, got %v", secondErr)
+	}
+	// The third request fast-fails without hitting the server again.
+	_, thirdErr := client.GetText(context.Background(), server.URL+"/api/3")
+	if !errors.As(thirdErr, &deniedErr) {
+		t.Fatalf("third request must fast-fail as denied, got %v", thirdErr)
+	}
+	// robots.txt (1) + two API requests (2); the fast-fail adds no hit.
+	if hits.Load() != 3 {
+		t.Errorf("expected 3 server hits, got %d", hits.Load())
+	}
+}
+
+func TestClientDeniedCountIgnoresOtherStatuses(t *testing.T) {
+	t.Parallel()
+	var hits atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, req *http.Request) {
+		hits.Add(1)
+		if req.URL.Path == "/robots.txt" {
+			_, _ = writer.Write([]byte("User-agent: *\nAllow: /\n"))
+			return
+		}
+		writer.WriteHeader(http.StatusNotFound)
+	}))
+	defer server.Close()
+
+	// A threshold of 1 would skip the host on the first 401/403; 404 must
+	// never count towards it.
+	client := newTestClient(t, func(cfg *config.CrawlConfig) { cfg.MaxDeniedPerHost = 1 })
+	for attempt := range 3 {
+		_, err := client.GetText(context.Background(), server.URL+"/api")
+		var deniedErr *crawler.HostDeniedError
+		if errors.As(err, &deniedErr) {
+			t.Fatalf("attempt %d: 404 must not count as access denied", attempt)
+		}
+		if err == nil {
+			t.Fatalf("attempt %d: expected a status error", attempt)
+		}
+	}
+	// robots.txt (1) + three API requests (3).
+	if hits.Load() != 4 {
+		t.Errorf("expected 4 server hits, got %d", hits.Load())
 	}
 }

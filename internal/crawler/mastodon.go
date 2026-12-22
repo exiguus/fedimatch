@@ -312,6 +312,7 @@ func accountToUser(account Account, homeDomain string) *model.User {
 		Instance:        model.DomainOf(acct, homeDomain),
 		URL:             profileURL,
 		Avatar:          "",
+		AvatarFetchedAt: "",
 		DisplayName:     account.DisplayName,
 		Bio:             textvec.StripHTML(ProfileNote(account.Note)),
 		Fields:          fields,

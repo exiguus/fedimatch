@@ -68,6 +68,7 @@ func testUser(acct string) model.User {
 		Instance:        model.DomainOf(acct, ""),
 		URL:             model.ProfileURL(acct),
 		Avatar:          "",
+		AvatarFetchedAt: "",
 		DisplayName:     model.UsernameOf(acct),
 		Bio:             "Go and photography",
 		Fields:          nil,

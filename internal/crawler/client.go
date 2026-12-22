@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/exiguus/fedimatch/internal/config"
+	"github.com/exiguus/fedimatch/internal/storage"
 )
 
 // maxResponseBytes caps the size of a single response body.
@@ -69,6 +70,16 @@ func (e *HTTPStatusError) Error() string {
 	return fmt.Sprintf("GET %s: HTTP %d", e.URL, e.Status)
 }
 
+// HostDeniedError is returned when a host answered too many requests with
+// HTTP 401/403 (access denied) and is skipped for the rest of the run.
+type HostDeniedError struct {
+	Host string
+}
+
+func (e *HostDeniedError) Error() string {
+	return "too many access denied (HTTP 401/403) by " + e.Host + ", skipped for this run"
+}
+
 // Client is a polite HTTP client for crawling fediverse instances. It
 // respects robots.txt, waits between requests (delay + jitter), honors
 // Crawl-delay and enforces a per-run request budget. The single exception:
@@ -82,7 +93,12 @@ type Client struct {
 	mu            sync.Mutex
 	budgetLeft    int
 	robotsCache   map[string]robotsRules
+	robotsFailed  map[string]error
 	robotsIgnored map[string]bool
+	deniedCount   map[string]int
+	deniedHosts   map[string]bool
+	robotsStore   *storage.Store
+	now           func() time.Time
 }
 
 // NewClient returns a polite Client using HTTPS.
@@ -102,8 +118,32 @@ func NewClientWithScheme(cfg config.CrawlConfig, logger *slog.Logger, scheme str
 		mu:            sync.Mutex{},
 		budgetLeft:    cfg.RequestBudget,
 		robotsCache:   make(map[string]robotsRules),
+		robotsFailed:  make(map[string]error),
 		robotsIgnored: make(map[string]bool),
+		deniedCount:   make(map[string]int),
+		deniedHosts:   make(map[string]bool),
+		robotsStore:   nil,
+		now:           time.Now,
 	}
+}
+
+// NewClientWithCache returns a polite Client with a persistent robots.txt
+// cache backed by store. Fresh entries (younger than cfg.CacheTTL) are used
+// without refetching; each run tries a refresh at most once per host, a
+// failed refresh keeps and uses the previous entry, and without any entry a
+// failure is returned so the caller skips the host gently. A CacheTTL of 0
+// disables the persistent cache. Used by the crawl runner and in tests.
+func NewClientWithCache(
+	cfg config.CrawlConfig,
+	logger *slog.Logger,
+	scheme string,
+	store *storage.Store,
+	now func() time.Time,
+) *Client {
+	client := NewClientWithScheme(cfg, logger, scheme)
+	client.robotsStore = store
+	client.now = now
+	return client
 }
 
 // Scheme returns the URL scheme the client uses.
@@ -161,12 +201,15 @@ func (c *Client) getAccept(ctx context.Context, rawURL, accept string) ([]byte, 
 	if err != nil {
 		return nil, "", fmt.Errorf("parse url %s: %w", rawURL, err)
 	}
+	if deniedErr := c.hostDenied(parsed.Host); deniedErr != nil {
+		return nil, "", deniedErr
+	}
 	if c.skipsRobots(parsed.Hostname()) {
 		c.warnRobotsIgnored(ctx, parsed.Hostname())
 		if waitErr := c.wait(ctx, c.cfg.Delay); waitErr != nil {
 			return nil, "", waitErr
 		}
-		return c.doRequest(ctx, rawURL, accept)
+		return c.doRequest(ctx, rawURL, accept, parsed.Host)
 	}
 	rules, err := c.robotsFor(ctx, parsed.Host)
 	if err != nil {
@@ -182,7 +225,7 @@ func (c *Client) getAccept(ctx context.Context, rawURL, accept string) ([]byte, 
 	if waitErr := c.wait(ctx, delay); waitErr != nil {
 		return nil, "", waitErr
 	}
-	return c.doRequest(ctx, rawURL, accept)
+	return c.doRequest(ctx, rawURL, accept, parsed.Host)
 }
 
 // skipsRobots reports whether the robots.txt check is skipped for the given
@@ -223,16 +266,24 @@ func (c *Client) warnRobotsIgnored(ctx context.Context, hostname string) {
 // getRaw performs a GET without a robots.txt check (used for robots.txt
 // itself). Delay and budget still apply.
 func (c *Client) getRaw(ctx context.Context, rawURL string) ([]byte, error) {
+	parsed, err := url.Parse(rawURL)
+	if err != nil {
+		return nil, fmt.Errorf("parse url %s: %w", rawURL, err)
+	}
+	if deniedErr := c.hostDenied(parsed.Host); deniedErr != nil {
+		return nil, deniedErr
+	}
 	if waitErr := c.wait(ctx, c.cfg.Delay); waitErr != nil {
 		return nil, waitErr
 	}
-	body, _, err := c.doRequest(ctx, rawURL, "application/json")
+	body, _, err := c.doRequest(ctx, rawURL, "application/json", parsed.Host)
 	return body, err
 }
 
 // doRequest executes the HTTP request, enforces the budget and handles
-// status codes. It returns the response body and Content-Type.
-func (c *Client) doRequest(ctx context.Context, rawURL, accept string) ([]byte, string, error) {
+// status codes. It returns the response body and Content-Type. host is the
+// URL's host (with port), used for the access-denied circuit breaker.
+func (c *Client) doRequest(ctx context.Context, rawURL, accept, host string) ([]byte, string, error) {
 	if budgetErr := c.checkBudget(); budgetErr != nil {
 		return nil, "", budgetErr
 	}
@@ -248,6 +299,11 @@ func (c *Client) doRequest(ctx context.Context, rawURL, accept string) ([]byte, 
 	}
 	defer resp.Body.Close()
 	c.consumeBudget()
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		if deniedErr := c.recordDenied(ctx, host); deniedErr != nil {
+			return nil, "", deniedErr
+		}
+	}
 	contentType := resp.Header.Get("Content-Type")
 	switch resp.StatusCode {
 	case http.StatusOK:
@@ -263,34 +319,174 @@ func (c *Client) doRequest(ctx context.Context, rawURL, accept string) ([]byte, 
 	}
 }
 
-// robotsFor returns the cached robots.txt rules for a host, fetching and
-// parsing robots.txt on first use. A missing robots.txt (HTTP 404) means
-// everything is allowed; network errors are returned so the caller can skip
-// the instance gently.
+// hostDenied returns a HostDeniedError when host has been skipped for this
+// run after too many access-denied responses.
+func (c *Client) hostDenied(host string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.deniedHosts[host] {
+		return &HostDeniedError{Host: host}
+	}
+	return nil
+}
+
+// recordDenied counts one access-denied response for host. Once
+// cfg.MaxDeniedPerHost is reached the host is marked as denied for the rest
+// of the run and a HostDeniedError is returned; the warn is logged once.
+func (c *Client) recordDenied(ctx context.Context, host string) error {
+	if c.cfg.MaxDeniedPerHost <= 0 {
+		return nil
+	}
+	c.mu.Lock()
+	c.deniedCount[host]++
+	count := c.deniedCount[host]
+	if count < c.cfg.MaxDeniedPerHost {
+		c.mu.Unlock()
+		return nil
+	}
+	first := !c.deniedHosts[host]
+	c.deniedHosts[host] = true
+	c.mu.Unlock()
+	if first {
+		c.logger.WarnContext(ctx, "too many access denied, skipping host for this run",
+			slog.String("host", host), slog.Int("denied", count))
+	}
+	return &HostDeniedError{Host: host}
+}
+
+// robotsFor returns the robots.txt rules for a host. Each run fetches a host
+// at most once: results and failures are remembered in memory. When the
+// persistent cache is enabled, fresh entries (younger than CacheTTL) are used
+// without fetching; a failed refresh keeps and uses the stale entry; without
+// any entry a failure is returned so the caller skips the host gently. A
+// missing robots.txt (any 4xx except 429) means everything is allowed and is
+// not persisted.
 func (c *Client) robotsFor(ctx context.Context, host string) (robotsRules, error) {
 	c.mu.Lock()
 	rules, ok := c.robotsCache[host]
+	failedErr, failed := c.robotsFailed[host]
 	c.mu.Unlock()
 	if ok {
 		return rules, nil
 	}
+	if failed {
+		return robotsRules{}, failedErr
+	}
+	entry := c.loadRobotsEntry(host)
+	if entry != nil && c.entryFresh(entry) {
+		return c.rememberRobots(ctx, host, parseRobots(entry.body, robotToken(c.userAgent))), nil
+	}
+	rules, body, err := c.fetchRobots(ctx, host)
+	if err != nil {
+		if entry != nil {
+			// The refresh failed: keep and use the stale cache entry.
+			c.logger.WarnContext(ctx, "robots.txt refresh failed, using cached copy",
+				slog.String("host", host), slog.Any("error", err))
+			return c.rememberRobots(ctx, host, parseRobots(entry.body, robotToken(c.userAgent))), nil
+		}
+		return robotsRules{}, err
+	}
+	if body != "" {
+		c.saveRobotsEntry(ctx, host, body)
+	}
+	return c.rememberRobots(ctx, host, rules), nil
+}
+
+// robotsCacheDoc is the frontmatter of a persistent robots.txt cache entry;
+// the markdown body holds the raw robots.txt content.
+type robotsCacheDoc struct {
+	Type      string `json:"type"       yaml:"type"`
+	Host      string `json:"host"       yaml:"host"`
+	FetchedAt string `json:"fetched_at" yaml:"fetched_at"`
+}
+
+// robotsCacheType is the frontmatter type of robots.txt cache entries.
+const robotsCacheType = "robots_cache"
+
+// robotsEntry is one loaded persistent robots.txt cache entry.
+type robotsEntry struct {
+	body      string
+	fetchedAt time.Time
+}
+
+// cacheEnabled reports whether the persistent robots.txt cache is active.
+func (c *Client) cacheEnabled() bool {
+	return c.robotsStore != nil && c.cfg.CacheTTL > 0
+}
+
+// loadRobotsEntry loads the persistent cache entry for a host, or nil when
+// the cache is disabled, the entry is missing or unreadable.
+func (c *Client) loadRobotsEntry(host string) *robotsEntry {
+	if !c.cacheEnabled() {
+		return nil
+	}
+	var doc robotsCacheDoc
+	body, err := c.robotsStore.ReadMarkdown(c.robotsStore.RobotsCachePath(host), &doc)
+	if err != nil {
+		return nil
+	}
+	fetchedAt, err := time.Parse(time.RFC3339, doc.FetchedAt)
+	if err != nil {
+		return nil
+	}
+	return &robotsEntry{body: body, fetchedAt: fetchedAt}
+}
+
+// entryFresh reports whether a cache entry is younger than CacheTTL.
+func (c *Client) entryFresh(entry *robotsEntry) bool {
+	return c.now().Sub(entry.fetchedAt) < c.cfg.CacheTTL
+}
+
+// saveRobotsEntry writes or replaces the persistent cache entry for a host.
+// Write failures are logged and otherwise ignored: the cache is an
+// optimization, never a hard requirement.
+func (c *Client) saveRobotsEntry(ctx context.Context, host, body string) {
+	if !c.cacheEnabled() {
+		return
+	}
+	doc := robotsCacheDoc{
+		Type:      robotsCacheType,
+		Host:      host,
+		FetchedAt: c.now().UTC().Format(time.RFC3339),
+	}
+	if err := c.robotsStore.WriteMarkdown(c.robotsStore.RobotsCachePath(host), doc, body); err != nil {
+		c.logger.WarnContext(ctx, "robots cache write failed",
+			slog.String("host", host), slog.Any("error", err))
+	}
+}
+
+// fetchRobots fetches and parses robots.txt for a host. Any 4xx (except 429,
+// which is a RateLimitedError and stays a failure) yields found:false rules
+// and no error: the host serves no robots.txt for us, so everything is
+// allowed. Other failures (5xx, network errors) are recorded as this run's
+// single attempt for the host and returned.
+func (c *Client) fetchRobots(ctx context.Context, host string) (robotsRules, string, error) {
 	robotsURL := c.scheme + "://" + host + "/robots.txt"
 	body, err := c.getRaw(ctx, robotsURL)
 	if err != nil {
 		var statusErr *HTTPStatusError
-		if errors.As(err, &statusErr) && statusErr.Status == http.StatusNotFound {
-			rules = robotsRules{found: false, rules: nil, crawlDelay: 0}
-		} else {
-			return robotsRules{}, fmt.Errorf("fetch robots.txt for %s: %w", host, err)
+		if errors.As(err, &statusErr) &&
+			statusErr.Status >= http.StatusBadRequest &&
+			statusErr.Status < http.StatusInternalServerError {
+			return robotsRules{found: false, rules: nil, crawlDelay: 0}, "", nil
 		}
-	} else {
-		rules = parseRobots(string(body), robotToken(c.userAgent))
+		wrapped := fmt.Errorf("fetch robots.txt for %s: %w", host, err)
+		c.mu.Lock()
+		c.robotsFailed[host] = wrapped
+		c.mu.Unlock()
+		return robotsRules{}, "", wrapped
 	}
+	return parseRobots(string(body), robotToken(c.userAgent)), string(body), nil
+}
+
+// rememberRobots stores rules in the per-run memory cache and logs the load.
+func (c *Client) rememberRobots(ctx context.Context, host string, rules robotsRules) robotsRules {
 	c.mu.Lock()
 	c.robotsCache[host] = rules
 	c.mu.Unlock()
-	c.logger.DebugContext(ctx, "robots.txt loaded", slog.String("host", host), slog.Bool("found", rules.found))
-	return rules, nil
+	c.logger.DebugContext(ctx, "robots.txt loaded",
+		slog.String("host", host), slog.Bool("found", rules.found))
+	return rules
 }
 
 // robotToken extracts the product token from a User-Agent string

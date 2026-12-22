@@ -37,7 +37,7 @@ func testConfig(handle string) config.Config {
 		},
 		Crawl: config.CrawlConfig{
 			MaxInstancesPerRun: 1, MaxUsersPerInstance: 10, Delay: 0, Jitter: 0,
-			BetweenInstances: 0, RequestBudget: 50, RecrawlInterval: 168 * time.Hour,
+			BetweenInstances: 0, RequestBudget: 50, RecrawlInterval: 168 * time.Hour, CacheTTL: 0, MaxDeniedPerHost: 0,
 			StatusesPerUser: 5, ConnectionsPerUser: 5, MaxStoredPeers: 50,
 			SkipBots: true, FetchConnections: true, Timeout: 5 * time.Second,
 			UserAgent: "fedimatch/0.1 (test)",

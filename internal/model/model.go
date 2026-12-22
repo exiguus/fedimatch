@@ -70,32 +70,33 @@ type Link struct {
 // ProfileTags describe the profile section, ContentKeywords and Hashtags
 // the content section.
 type User struct {
-	Type            string    `json:"type"                       yaml:"type"`
-	Acct            string    `json:"acct"                       yaml:"acct"`
-	Username        string    `json:"username"                   yaml:"username"`
-	Instance        string    `json:"instance"                   yaml:"instance"`
-	URL             string    `json:"url"                        yaml:"url"`
-	Avatar          string    `json:"avatar,omitempty"           yaml:"avatar,omitempty"`
-	DisplayName     string    `json:"display_name"               yaml:"display_name"`
-	Bio             string    `json:"bio"                        yaml:"bio"`
-	Fields          []Field   `json:"fields,omitempty"           yaml:"fields,omitempty"`
-	Hashtags        []string  `json:"hashtags,omitempty"         yaml:"hashtags,omitempty"`
-	Keywords        []Keyword `json:"keywords,omitempty"         yaml:"keywords,omitempty"`
-	ContentKeywords []Keyword `json:"content_keywords,omitempty" yaml:"content_keywords,omitempty"`
-	ProfileTags     []string  `json:"profile_tags,omitempty"     yaml:"profile_tags,omitempty"`
-	FollowersCount  int       `json:"followers_count"            yaml:"followers_count"`
-	FollowingCount  int       `json:"following_count"            yaml:"following_count"`
-	StatusesCount   int       `json:"statuses_count"             yaml:"statuses_count"`
-	Bot             bool      `json:"bot"                        yaml:"bot"`
-	CreatedAt       string    `json:"created_at,omitempty"       yaml:"created_at,omitempty"`
-	LastStatusAt    string    `json:"last_status_at,omitempty"   yaml:"last_status_at,omitempty"`
-	LastCrawled     string    `json:"last_crawled,omitempty"     yaml:"last_crawled,omitempty"`
-	FirstSeen       string    `json:"first_seen,omitempty"       yaml:"first_seen,omitempty"`
-	Stub            bool      `json:"stub,omitempty"             yaml:"stub,omitempty"`
-	Source          string    `json:"source,omitempty"           yaml:"source,omitempty"`
-	Following       []string  `json:"following,omitempty"        yaml:"following,omitempty"`
-	Followers       []string  `json:"followers,omitempty"        yaml:"followers,omitempty"`
-	Languages       []string  `json:"languages,omitempty"        yaml:"languages,omitempty"`
+	Type            string    `json:"type"                        yaml:"type"`
+	Acct            string    `json:"acct"                        yaml:"acct"`
+	Username        string    `json:"username"                    yaml:"username"`
+	Instance        string    `json:"instance"                    yaml:"instance"`
+	URL             string    `json:"url"                         yaml:"url"`
+	Avatar          string    `json:"avatar,omitempty"            yaml:"avatar,omitempty"`
+	AvatarFetchedAt string    `json:"avatar_fetched_at,omitempty" yaml:"avatar_fetched_at,omitempty"`
+	DisplayName     string    `json:"display_name"                yaml:"display_name"`
+	Bio             string    `json:"bio"                         yaml:"bio"`
+	Fields          []Field   `json:"fields,omitempty"            yaml:"fields,omitempty"`
+	Hashtags        []string  `json:"hashtags,omitempty"          yaml:"hashtags,omitempty"`
+	Keywords        []Keyword `json:"keywords,omitempty"          yaml:"keywords,omitempty"`
+	ContentKeywords []Keyword `json:"content_keywords,omitempty"  yaml:"content_keywords,omitempty"`
+	ProfileTags     []string  `json:"profile_tags,omitempty"      yaml:"profile_tags,omitempty"`
+	FollowersCount  int       `json:"followers_count"             yaml:"followers_count"`
+	FollowingCount  int       `json:"following_count"             yaml:"following_count"`
+	StatusesCount   int       `json:"statuses_count"              yaml:"statuses_count"`
+	Bot             bool      `json:"bot"                         yaml:"bot"`
+	CreatedAt       string    `json:"created_at,omitempty"        yaml:"created_at,omitempty"`
+	LastStatusAt    string    `json:"last_status_at,omitempty"    yaml:"last_status_at,omitempty"`
+	LastCrawled     string    `json:"last_crawled,omitempty"      yaml:"last_crawled,omitempty"`
+	FirstSeen       string    `json:"first_seen,omitempty"        yaml:"first_seen,omitempty"`
+	Stub            bool      `json:"stub,omitempty"              yaml:"stub,omitempty"`
+	Source          string    `json:"source,omitempty"            yaml:"source,omitempty"`
+	Following       []string  `json:"following,omitempty"         yaml:"following,omitempty"`
+	Followers       []string  `json:"followers,omitempty"         yaml:"followers,omitempty"`
+	Languages       []string  `json:"languages,omitempty"         yaml:"languages,omitempty"`
 }
 
 // Instance is a fediverse instance profile, stored in instances/<domain>.md.

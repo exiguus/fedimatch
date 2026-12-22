@@ -32,6 +32,7 @@ func testConfig(dataDir string) config.Config {
 			BetweenInstances:        0,
 			RequestBudget:           1,
 			RecrawlInterval:         0,
+			CacheTTL:                0,
 			StatusesPerUser:         1,
 			ConnectionsPerUser:      1,
 			MaxStoredPeers:          1,
@@ -42,6 +43,7 @@ func testConfig(dataDir string) config.Config {
 			OwnDomain:               "",
 			IgnoreRobotsOwnInstance: false,
 			InstanceBlacklist:       nil,
+			MaxDeniedPerHost:        0,
 		},
 		Profile: config.ProfileConfig{
 			StatusesLimit:    1,

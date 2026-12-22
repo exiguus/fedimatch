@@ -17,8 +17,8 @@ func clearEnv(t *testing.T) {
 		"PORT", "RATE_LIMIT_RPS", "RATE_LIMIT_BURST", "WEB_BASE_URL", "TRUSTED_PROXIES",
 		"CRAWL_MAX_INSTANCES_PER_RUN", "CRAWL_MAX_USERS_PER_INSTANCE",
 		"CRAWL_DELAY_SECONDS", "CRAWL_JITTER_SECONDS", "CRAWL_BETWEEN_INSTANCES_SECONDS",
-		"CRAWL_REQUEST_BUDGET", "CRAWL_RECRAWL_HOURS", "CRAWL_STATUSES_PER_USER",
-		"CRAWL_CONNECTIONS_PER_USER", "CRAWL_MAX_STORED_PEERS", "CRAWL_SKIP_BOTS",
+		"CRAWL_REQUEST_BUDGET", "CRAWL_RECRAWL_HOURS", "CRAWL_CACHE_TTL_HOURS", "CRAWL_STATUSES_PER_USER",
+		"CRAWL_MAX_DENIED_PER_HOST", "CRAWL_CONNECTIONS_PER_USER", "CRAWL_MAX_STORED_PEERS", "CRAWL_SKIP_BOTS",
 		"CRAWL_FETCH_CONNECTIONS", "CRAWL_TIMEOUT_SECONDS", "CRAWL_USER_AGENT",
 		"CRAWL_IGNORE_ROBOTS_OWN_INSTANCE", "CRAWL_INSTANCE_BLACKLIST",
 		"PROFILE_STATUSES_LIMIT", "PROFILE_CONNECTIONS_LIMIT", "PROFILE_MAX_INTERESTS",
@@ -55,6 +55,12 @@ func TestLoadDefaults(t *testing.T) {
 	}
 	if cfg.Crawl.RecrawlInterval != 168*time.Hour {
 		t.Errorf("RecrawlInterval: expected 168h, got %v", cfg.Crawl.RecrawlInterval)
+	}
+	if cfg.Crawl.CacheTTL != 672*time.Hour {
+		t.Errorf("CacheTTL: expected 672h (4 weeks), got %v", cfg.Crawl.CacheTTL)
+	}
+	if cfg.Crawl.MaxDeniedPerHost != 3 {
+		t.Errorf("MaxDeniedPerHost: expected 3, got %d", cfg.Crawl.MaxDeniedPerHost)
 	}
 	if !cfg.Crawl.SkipBots || !cfg.Crawl.FetchConnections || !cfg.Profile.CreateStubs {
 		t.Errorf("expected boolean defaults to be true: %+v", cfg.Crawl)
@@ -173,6 +179,12 @@ func TestLoadInvalidValuesFallBack(t *testing.T) {
 	if cfg.Crawl.RecrawlInterval != 168*time.Hour {
 		t.Errorf("RecrawlInterval: expected default 168h, got %v", cfg.Crawl.RecrawlInterval)
 	}
+	if cfg.Crawl.CacheTTL != 672*time.Hour {
+		t.Errorf("CacheTTL: expected default 672h, got %v", cfg.Crawl.CacheTTL)
+	}
+	if cfg.Crawl.MaxDeniedPerHost != 3 {
+		t.Errorf("MaxDeniedPerHost: expected default 3, got %d", cfg.Crawl.MaxDeniedPerHost)
+	}
 	if cfg.Web.RateLimitRPS != 10.0 {
 		t.Errorf("RateLimitRPS: expected default 10, got %v", cfg.Web.RateLimitRPS)
 	}
@@ -185,7 +197,7 @@ func TestBlacklisted(t *testing.T) {
 	t.Parallel()
 	cfg := config.CrawlConfig{
 		MaxInstancesPerRun: 0, MaxUsersPerInstance: 0, Delay: 0, Jitter: 0,
-		BetweenInstances: 0, RequestBudget: 0, RecrawlInterval: 0, StatusesPerUser: 0,
+		BetweenInstances: 0, RequestBudget: 0, RecrawlInterval: 0, CacheTTL: 0, MaxDeniedPerHost: 0, StatusesPerUser: 0,
 		ConnectionsPerUser: 0, MaxStoredPeers: 0, SkipBots: false, FetchConnections: false,
 		Timeout: 0, UserAgent: "", OwnDomain: "", IgnoreRobotsOwnInstance: false,
 		InstanceBlacklist: []string{"trolls.example"},
@@ -214,7 +226,7 @@ func TestBlacklisted(t *testing.T) {
 	// An empty blacklist matches nothing.
 	empty := config.CrawlConfig{
 		MaxInstancesPerRun: 0, MaxUsersPerInstance: 0, Delay: 0, Jitter: 0,
-		BetweenInstances: 0, RequestBudget: 0, RecrawlInterval: 0, StatusesPerUser: 0,
+		BetweenInstances: 0, RequestBudget: 0, RecrawlInterval: 0, CacheTTL: 0, MaxDeniedPerHost: 0, StatusesPerUser: 0,
 		ConnectionsPerUser: 0, MaxStoredPeers: 0, SkipBots: false, FetchConnections: false,
 		Timeout: 0, UserAgent: "", OwnDomain: "", IgnoreRobotsOwnInstance: false,
 		InstanceBlacklist: nil,

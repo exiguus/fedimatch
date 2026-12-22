@@ -158,6 +158,7 @@ maps/<domain>.md          one instance sub-map chart per reachable instance
 map-users.md              generated user map (sub-map overview links)
 maps/<acct>.md            one user sub-map chart per connected user
 avatars/<acct>.<ext>      downloaded user profile pictures (raster only)
+cache/robots/<host>.md    cached robots.txt per host (markdown + frontmatter)
 matches/latest.md         latest scored candidates
 matches/<date>_<acct>.md  sent-match history
 site/                     generated static website
@@ -255,6 +256,30 @@ invalid or negative values fall back to the defaults in `internal/config`.
 - Per-run request budget (`CRAWL_REQUEST_BUDGET`); back off and skip an
   instance on HTTP 429; skip on 5xx. Recrawl an instance at most once per
   `CRAWL_RECRAWL_HOURS` (default 168h = 7 days, rotate the queue).
+- **Fetch-once caching** for `robots.txt` and profile pictures
+  (`CRAWL_CACHE_TTL_HOURS`, default 672h = 4 weeks; `0` disables the
+  persistent cache):
+  - Per run, each robots.txt (per host) and each avatar (per picture URL) is
+    fetched **at most once**, failures included.
+  - robots.txt entries persist in `cache/robots/<host>.md` (markdown +
+    frontmatter, body = raw file). A fresh entry is used without fetching; a
+    failed refresh keeps and uses the stale entry; a failed fetch (5xx,
+    network) without any entry skips the instance gently (no allow-all
+    fallback). **Any 4xx on robots.txt — except 429, which stays a rate-limit
+    failure — means "no robots.txt for us": everything is allowed** and the
+    result is **not** persisted — it is re-checked next run so a site that
+    later adds restrictions is honored.
+  - Avatars keep their fetch time in the user profile
+    (`avatar_fetched_at`); a fresh avatar (within TTL, file present) is not
+    re-downloaded. On failure the previous avatar is kept.
+- **Access-denied circuit breaker** (`CRAWL_MAX_DENIED_PER_HOST`, default 3):
+  a host that answers too many requests with HTTP 401/403 is skipped for the
+  rest of the run. The instance crawl aborts early (status `error` with a
+  note), further requests to that host fast-fail without hitting the server,
+  and avatar downloads from it are skipped quietly (the client logs the skip
+  once per host at WARN). State is per-run and in-memory — the next run
+  retries. Only 401/403 count; 429 (rate limit) and 5xx keep their own
+  handling.
 - The 10/10 limits are **hard caps enforced in code**
   (`config.HardCapInstancesPerRun`, `config.HardCapUsersPerInstance`):
   configuration may lower them, never raise them above 10/10.

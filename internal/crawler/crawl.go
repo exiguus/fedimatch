@@ -56,17 +56,20 @@ type queueEntry struct {
 
 // Runner executes gentle crawl runs over fediverse instances.
 type Runner struct {
-	cfg     config.Config
-	store   *storage.Store
-	client  *Client
-	logger  *slog.Logger
-	now     func() time.Time
-	builder *textvec.Builder
+	cfg             config.Config
+	store           *storage.Store
+	client          *Client
+	logger          *slog.Logger
+	now             func() time.Time
+	builder         *textvec.Builder
+	avatarAttempted map[string]avatarResult
 }
 
-// NewRunner returns a Runner with its own polite client.
+// NewRunner returns a Runner with its own polite client (with the persistent
+// robots.txt cache enabled).
 func NewRunner(cfg config.Config, store *storage.Store, logger *slog.Logger) *Runner {
-	return NewRunnerWithClient(cfg, store, logger, NewClient(cfg.Crawl, logger), time.Now)
+	client := NewClientWithCache(cfg.Crawl, logger, schemeHTTPS, store, time.Now)
+	return NewRunnerWithClient(cfg, store, logger, client, time.Now)
 }
 
 // NewRunnerWithClient returns a Runner with an injected client and clock
@@ -79,12 +82,13 @@ func NewRunnerWithClient(
 	now func() time.Time,
 ) *Runner {
 	return &Runner{
-		cfg:     cfg,
-		store:   store,
-		client:  client,
-		logger:  logger,
-		now:     now,
-		builder: textvec.NewBuilderWithExtraDir(cfg.Text.ExtraStopwords, cfg.Text.DictDir),
+		cfg:             cfg,
+		store:           store,
+		client:          client,
+		logger:          logger,
+		now:             now,
+		builder:         textvec.NewBuilderWithExtraDir(cfg.Text.ExtraStopwords, cfg.Text.DictDir),
+		avatarAttempted: make(map[string]avatarResult),
 	}
 }
 
@@ -283,29 +287,12 @@ func (r *Runner) crawlInstance(ctx context.Context, domain string, report *Repor
 	if err != nil {
 		return fmt.Errorf("ensure instance stub: %w", err)
 	}
-	rules, err := r.client.robotsFor(ctx, domain)
+	proceed, err := r.checkRobots(ctx, inst, report, domain)
 	if err != nil {
-		r.markInstance(inst, model.StatusError, "robots.txt fetch failed: "+err.Error())
-		report.InstancesSkipped++
-		if saveErr := r.saveInstance(inst); saveErr != nil {
-			return saveErr
-		}
-		err = nil // tolerated: the instance is skipped gently
 		return err
 	}
-	if !rules.allowed(instancePathAPIPrefix) {
-		inst.RobotsAllowed = false
-		if r.client.EnforcesRobots(domain) {
-			r.markInstance(inst, model.StatusRobotsDenied, "robots.txt disallows API paths")
-			report.InstancesSkipped++
-			return r.saveInstance(inst)
-		}
-		// Own-instance exception: record the true robots verdict but
-		// crawl anyway, as configured.
-		r.logger.WarnContext(ctx, "robots.txt disallows API paths; own-instance exception applies",
-			slog.String("domain", domain))
-	} else {
-		inst.RobotsAllowed = true
+	if !proceed {
+		return nil
 	}
 
 	mastodon := NewMastodon(r.client, domain)
@@ -332,9 +319,15 @@ func (r *Runner) crawlInstance(ctx context.Context, domain string, report *Repor
 		if errors.As(peerErr, &budgetErr) || errors.As(peerErr, &rateErr) {
 			return peerErr
 		}
+		if isHostDenied(peerErr) {
+			return r.skipInstance(inst, report, peerErr.Error())
+		}
 		inst.Notes = strings.TrimSpace(inst.Notes + " peers: " + peerErr.Error())
 	}
 	if dirErr := r.crawlDirectory(ctx, mastodon, inst, report); dirErr != nil {
+		if isHostDenied(dirErr) {
+			return r.skipInstance(inst, report, dirErr.Error())
+		}
 		return dirErr
 	}
 
@@ -352,6 +345,52 @@ func (r *Runner) markInstance(inst *model.Instance, status, note string) {
 	inst.CrawlStatus = status
 	inst.Notes = note
 	inst.LastCrawled = r.now().UTC().Format(time.RFC3339)
+}
+
+// isHostDenied reports whether err is a HostDeniedError: the host answered
+// too many requests with HTTP 401/403 and is skipped for the rest of the run.
+func isHostDenied(err error) bool {
+	var deniedErr *HostDeniedError
+	return errors.As(err, &deniedErr)
+}
+
+// skipInstance marks the instance as failed with note, counts it as skipped
+// and saves it.
+func (r *Runner) skipInstance(inst *model.Instance, report *Report, note string) error {
+	r.markInstance(inst, model.StatusError, note)
+	report.InstancesSkipped++
+	return r.saveInstance(inst)
+}
+
+// checkRobots loads the robots.txt rules for domain and applies them to the
+// instance. Fetch failures and disallowed API paths mark and save the
+// instance as skipped; the own-instance exception crawls anyway, as
+// configured. It reports whether crawling may proceed; a nil error with
+// proceed=false means the instance was skipped gently and the run continues.
+func (r *Runner) checkRobots(ctx context.Context, inst *model.Instance, report *Report, domain string) (bool, error) {
+	rules, err := r.client.robotsFor(ctx, domain)
+	if err != nil {
+		note := "robots.txt fetch failed: " + err.Error()
+		if isHostDenied(err) {
+			note = err.Error()
+		}
+		return false, r.skipInstance(inst, report, note)
+	}
+	if rules.allowed(instancePathAPIPrefix) {
+		inst.RobotsAllowed = true
+		return true, nil
+	}
+	inst.RobotsAllowed = false
+	if r.client.EnforcesRobots(domain) {
+		r.markInstance(inst, model.StatusRobotsDenied, "robots.txt disallows API paths")
+		report.InstancesSkipped++
+		return false, r.saveInstance(inst)
+	}
+	// Own-instance exception: record the true robots verdict but crawl
+	// anyway, as configured.
+	r.logger.WarnContext(ctx, "robots.txt disallows API paths; own-instance exception applies",
+		slog.String("domain", domain))
+	return true, nil
 }
 
 // fetchInstanceInfo tries /api/v2/instance, /api/v1/instance and nodeinfo.
@@ -442,8 +481,12 @@ func (r *Runner) crawlDirectory(ctx context.Context, mastodon *Mastodon, inst *m
 }
 
 // directoryUnavailable marks the instance directory as unavailable and logs
-// the reason. The error is tolerated: the instance stays mapped.
+// the reason. The error is tolerated: the instance stays mapped. A denied
+// host is not tolerated: the error propagates so the instance is skipped.
 func (r *Runner) directoryUnavailable(ctx context.Context, inst *model.Instance, err error) error {
+	if isHostDenied(err) {
+		return err
+	}
 	inst.DirectoryEnabled = false
 	inst.Notes = strings.TrimSpace(inst.Notes + " directory unavailable")
 	r.logger.InfoContext(ctx, "directory unavailable",
@@ -475,6 +518,7 @@ func (r *Runner) crawlUser(
 		user.Followers = existing.Followers
 		user.Languages = existing.Languages
 		user.Avatar = existing.Avatar
+		user.AvatarFetchedAt = existing.AvatarFetchedAt
 	} else {
 		user.FirstSeen = r.now().UTC().Format(time.RFC3339)
 	}
@@ -482,17 +526,16 @@ func (r *Runner) crawlUser(
 	// profile tag section; they are merged with previously stored tags.
 	user.ProfileTags = mergeStrings(user.ProfileTags, profileTagNames(account))
 	if account.Avatar != "" {
-		// The avatar is nice-to-have: a failed download never aborts the
-		// profile crawl, the previously stored avatar (if any) is kept.
-		if avatarErr := r.downloadAvatar(ctx, user, account.Avatar); avatarErr != nil {
-			r.logger.WarnContext(ctx, "avatar download failed",
-				slog.String("acct", acct), slog.String("error", avatarErr.Error()))
-		}
+		r.refreshAvatar(ctx, user, account.Avatar)
 	}
 
 	var statuses []Status
 	haveStatuses := false
-	if fetched, statusErr := mastodon.Statuses(ctx, account.ID, r.cfg.Crawl.StatusesPerUser); statusErr == nil {
+	fetched, statusErr := mastodon.Statuses(ctx, account.ID, r.cfg.Crawl.StatusesPerUser)
+	if isHostDenied(statusErr) {
+		return statusErr
+	}
+	if statusErr == nil {
 		statuses = fetched
 		haveStatuses = true
 		r.mergeStatuses(user, statuses)
@@ -523,25 +566,83 @@ func (r *Runner) crawlUser(
 	return nil
 }
 
-// downloadAvatar fetches the user's profile picture through the polite
-// client and stores it in the avatars directory. Only raster image types
-// are accepted (SVG and unknown types are skipped so actively served files
-// cannot carry scripts). On success user.Avatar holds the stored file name.
-func (r *Runner) downloadAvatar(ctx context.Context, user *model.User, avatarURL string) error {
+// avatarResult is the outcome of one avatar fetch attempt, remembered per
+// run so each picture URL is fetched at most once per run.
+type avatarResult struct {
+	body []byte
+	ext  string
+	err  error
+}
+
+// refreshAvatar brings the user's profile picture up to date respecting the
+// persistent cache: a fresh cached avatar (younger than CacheTTL, file
+// present) is kept without fetching; otherwise the picture is fetched at
+// most once per run and URL. A failed fetch keeps the previously cached
+// avatar (if any); without a cache the user simply has no avatar. Only
+// raster image types are accepted (SVG and unknown types are skipped so
+// actively served files cannot carry scripts). Failures never abort the
+// profile crawl.
+func (r *Runner) refreshAvatar(ctx context.Context, user *model.User, avatarURL string) {
+	if r.avatarFresh(user) {
+		return
+	}
+	result, attempted := r.avatarAttempted[avatarURL]
+	if !attempted {
+		result = r.fetchAvatar(ctx, avatarURL)
+		r.avatarAttempted[avatarURL] = result
+	}
+	if result.err != nil {
+		if isHostDenied(result.err) {
+			// The client already logged the host skip once; stay quiet here.
+			r.logger.DebugContext(ctx, "avatar skipped, host denied for this run",
+				slog.String("acct", user.Acct))
+			return
+		}
+		r.logger.WarnContext(ctx, "avatar download failed, keeping cached avatar if any",
+			slog.String("acct", user.Acct), slog.String("error", result.err.Error()))
+		return
+	}
+	name := storage.SanitizeName(user.Acct) + result.ext
+	if saveErr := r.store.SaveAvatar(name, result.body); saveErr != nil {
+		r.logger.WarnContext(ctx, "avatar save failed",
+			slog.String("acct", user.Acct), slog.String("error", saveErr.Error()))
+		return
+	}
+	user.Avatar = name
+	user.AvatarFetchedAt = r.now().UTC().Format(time.RFC3339)
+}
+
+// avatarFresh reports whether the user's cached avatar is still valid:
+// a fetch timestamp younger than CacheTTL and the file present on disk.
+func (r *Runner) avatarFresh(user *model.User) bool {
+	if user.Avatar == "" || user.AvatarFetchedAt == "" || r.cfg.Crawl.CacheTTL <= 0 {
+		return false
+	}
+	fetchedAt, err := parseTimeStr(user.AvatarFetchedAt)
+	if err != nil {
+		return false
+	}
+	if r.now().Sub(fetchedAt) >= r.cfg.Crawl.CacheTTL {
+		return false
+	}
+	return r.store.HasAvatar(user.Avatar)
+}
+
+// fetchAvatar downloads one profile picture through the polite client and
+// returns the outcome; nothing is stored here.
+func (r *Runner) fetchAvatar(ctx context.Context, avatarURL string) avatarResult {
 	body, contentType, err := r.client.GetImage(ctx, avatarURL)
 	if err != nil {
-		return fmt.Errorf("fetch avatar %s: %w", avatarURL, err)
+		return avatarResult{body: nil, ext: "", err: fmt.Errorf("fetch avatar %s: %w", avatarURL, err)}
 	}
 	ext := avatarExtension(contentType)
 	if ext == "" {
-		return fmt.Errorf("unsupported avatar content type %q", contentType)
+		return avatarResult{
+			body: nil, ext: "",
+			err: fmt.Errorf("unsupported avatar content type %q", contentType),
+		}
 	}
-	name := storage.SanitizeName(user.Acct) + ext
-	if saveErr := r.store.SaveAvatar(name, body); saveErr != nil {
-		return fmt.Errorf("save avatar %s: %w", name, saveErr)
-	}
-	user.Avatar = name
-	return nil
+	return avatarResult{body: body, ext: ext, err: nil}
 }
 
 // avatarExtension maps an image Content-Type to a file extension. It

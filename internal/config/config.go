@@ -34,6 +34,8 @@ const (
 	defaultCrawlBetween        = 5 * time.Second
 	defaultCrawlBudget         = 100
 	defaultCrawlRecrawl        = 168 * time.Hour
+	defaultCrawlCacheTTL       = 672 * time.Hour // 4 weeks
+	defaultCrawlMaxDenied      = 3
 	defaultCrawlStatuses       = 5
 	defaultCrawlConnections    = 5
 	defaultCrawlMaxPeers       = 50
@@ -82,13 +84,17 @@ type WebConfig struct {
 // CrawlConfig configures the polite fediverse crawler. All limits are hard
 // capped by HardCapInstancesPerRun / HardCapUsersPerInstance.
 type CrawlConfig struct {
-	MaxInstancesPerRun      int
-	MaxUsersPerInstance     int
-	Delay                   time.Duration
-	Jitter                  time.Duration
-	BetweenInstances        time.Duration
-	RequestBudget           int
-	RecrawlInterval         time.Duration
+	MaxInstancesPerRun  int
+	MaxUsersPerInstance int
+	Delay               time.Duration
+	Jitter              time.Duration
+	BetweenInstances    time.Duration
+	RequestBudget       int
+	RecrawlInterval     time.Duration
+	CacheTTL            time.Duration
+	// MaxDeniedPerHost skips a host for the rest of the run after this many
+	// HTTP 401/403 responses (access denied). Values <= 0 disable the check.
+	MaxDeniedPerHost        int
 	StatusesPerUser         int
 	ConnectionsPerUser      int
 	MaxStoredPeers          int
@@ -205,6 +211,8 @@ func loadCrawl() CrawlConfig {
 		BetweenInstances:        getSeconds("CRAWL_BETWEEN_INSTANCES_SECONDS", defaultCrawlBetween),
 		RequestBudget:           getInt("CRAWL_REQUEST_BUDGET", defaultCrawlBudget),
 		RecrawlInterval:         getHours("CRAWL_RECRAWL_HOURS", defaultCrawlRecrawl),
+		CacheTTL:                getHours("CRAWL_CACHE_TTL_HOURS", defaultCrawlCacheTTL),
+		MaxDeniedPerHost:        getInt("CRAWL_MAX_DENIED_PER_HOST", defaultCrawlMaxDenied),
 		StatusesPerUser:         getInt("CRAWL_STATUSES_PER_USER", defaultCrawlStatuses),
 		ConnectionsPerUser:      getInt("CRAWL_CONNECTIONS_PER_USER", defaultCrawlConnections),
 		MaxStoredPeers:          getInt("CRAWL_MAX_STORED_PEERS", defaultCrawlMaxPeers),

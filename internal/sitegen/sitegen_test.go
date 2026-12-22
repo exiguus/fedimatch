@@ -51,6 +51,7 @@ func testUser(acct, name, bio string, stub bool) *model.User {
 		Instance:        model.DomainOf(acct, ""),
 		URL:             model.ProfileURL(acct),
 		Avatar:          storage.SanitizeName(acct) + ".png",
+		AvatarFetchedAt: "",
 		DisplayName:     name,
 		Bio:             bio,
 		Fields:          []model.Field{{Name: "Pronouns", Value: "they/them"}},

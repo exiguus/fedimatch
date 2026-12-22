@@ -283,6 +283,37 @@ change. In short:
   (rest are stubs)" and "N of M instances crawled (rest only discovered)".
   Counted in `internal/sitegen` (`countCrawledUsers` = non-stub,
   `countCrawledInstances` = any crawl status beyond `discovered`).
+- **Fetch-once cache for robots.txt and avatars (owner request)**: both are
+  now cached with a 4-week TTL (`CRAWL_CACHE_TTL_HOURS`, default 672h, `0`
+  disables). Per run each robots.txt (per host) and each avatar (per picture
+  URL) is fetched at most once, failures included. robots.txt entries persist
+  as markdown in `cache/robots/<host>.md` (`storage.RobotsCachePath`); the
+  client state machine (`crawler.NewClientWithCache`, production path only)
+  uses fresh entries without fetching, keeps and uses stale entries when a
+  refresh fails, and skips the instance gently when a fetch fails without any
+  entry. A 404 (no robots.txt) is deliberately **not** persisted — re-checked
+  next run so later-added restrictions are honored. Avatars store their fetch
+  time in the user profile (`avatar_fetched_at`, new `model.User` field) and
+  are skipped while fresh; on failure the previous picture is kept. Legacy
+  avatars without a fetch timestamp are refetched once.
+- **Robots.txt 4xx = no robots.txt, plus access-denied circuit breaker
+  (owner decision)**: any 4xx on robots.txt — except 429, which keeps its
+  rate-limit handling — is treated like 404: everything allowed, not
+  persisted, re-checked next run (`fetchRobots` now matches the whole 4xx
+  range on `HTTPStatusError`; 429 arrives as the separate `RateLimitedError`
+  type and never matches). Motivation from live runs: media CDNs answer
+  robots.txt with 401/403 (bot protection) while serving the actual files
+  fine, which previously cost all avatars on those hosts (e.g. a large
+  instance's media host). Additionally, a host that answers too many
+  requests with 401/403 is now skipped for the rest of the run
+  (`CRAWL_MAX_DENIED_PER_HOST`, default 3): the client counts denials per
+  host in `doRequest`, fast-fails further requests via `HostDeniedError`
+  before delay/robots, and the runner aborts the instance crawl early
+  (status `error` with note) instead of tolerating denied statuses
+  fetches/directory lookups. Avatar skips on denied hosts log at DEBUG (the
+  client already warned once per host). Per-run, in-memory only. `crawlInstance`
+  was refactored (robots section extracted into `checkRobots`, skip logic
+  into `skipInstance`) to stay within the gocognit limit.
 
 ## 8. Status
 

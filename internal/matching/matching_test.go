@@ -34,10 +34,10 @@ func testConfig() config.Config {
 		},
 		Crawl: config.CrawlConfig{
 			MaxInstancesPerRun: 0, MaxUsersPerInstance: 0, Delay: 0, Jitter: 0,
-			BetweenInstances: 0, RequestBudget: 0, RecrawlInterval: 0, StatusesPerUser: 0,
+			BetweenInstances: 0, RequestBudget: 0, RecrawlInterval: 0, CacheTTL: 0, StatusesPerUser: 0,
 			ConnectionsPerUser: 0, MaxStoredPeers: 0, SkipBots: false, FetchConnections: false,
 			Timeout: 0, UserAgent: "",
-			OwnDomain: "", IgnoreRobotsOwnInstance: false, InstanceBlacklist: nil,
+			OwnDomain: "", IgnoreRobotsOwnInstance: false, InstanceBlacklist: nil, MaxDeniedPerHost: 0,
 		},
 		Profile: config.ProfileConfig{
 			StatusesLimit: 0, ConnectionsLimit: 0, MaxInterests: 0, CreateStubs: false,
@@ -54,17 +54,18 @@ func testConfig() config.Config {
 // testUser returns a user with all fields initialized (exhaustruct).
 func testUser(acct string) model.User {
 	return model.User{
-		Type:        model.TypeUser,
-		Acct:        acct,
-		Username:    model.UsernameOf(acct),
-		Instance:    model.DomainOf(acct, ""),
-		URL:         model.ProfileURL(acct),
-		Avatar:      "",
-		DisplayName: "Test User",
-		Bio:         "go and photography",
-		Fields:      nil,
-		Hashtags:    []string{"go"},
-		Keywords:    []model.Keyword{{Term: "go", Weight: 0.9}, {Term: "photography", Weight: 0.7}},
+		Type:            model.TypeUser,
+		Acct:            acct,
+		Username:        model.UsernameOf(acct),
+		Instance:        model.DomainOf(acct, ""),
+		URL:             model.ProfileURL(acct),
+		Avatar:          "",
+		AvatarFetchedAt: "",
+		DisplayName:     "Test User",
+		Bio:             "go and photography",
+		Fields:          nil,
+		Hashtags:        []string{"go"},
+		Keywords:        []model.Keyword{{Term: "go", Weight: 0.9}, {Term: "photography", Weight: 0.7}},
 		ContentKeywords: []model.Keyword{
 			{Term: "go", Weight: 0.6},
 			{Term: "photography", Weight: 0.4},

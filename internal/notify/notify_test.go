@@ -63,10 +63,10 @@ func testConfig() config.Config {
 		},
 		Crawl: config.CrawlConfig{
 			MaxInstancesPerRun: 0, MaxUsersPerInstance: 0, Delay: 0, Jitter: 0,
-			BetweenInstances: 0, RequestBudget: 0, RecrawlInterval: 0, StatusesPerUser: 0,
+			BetweenInstances: 0, RequestBudget: 0, RecrawlInterval: 0, CacheTTL: 0, StatusesPerUser: 0,
 			ConnectionsPerUser: 0, MaxStoredPeers: 0, SkipBots: false, FetchConnections: false,
 			Timeout: 0, UserAgent: "",
-			OwnDomain: "", IgnoreRobotsOwnInstance: false, InstanceBlacklist: nil,
+			OwnDomain: "", IgnoreRobotsOwnInstance: false, InstanceBlacklist: nil, MaxDeniedPerHost: 0,
 		},
 		Profile: config.ProfileConfig{
 			StatusesLimit: 0, ConnectionsLimit: 0, MaxInterests: 0, CreateStubs: false,
@@ -114,6 +114,7 @@ func testUser() model.User {
 		Instance:        model.DomainOf(testAcct, ""),
 		URL:             model.ProfileURL(testAcct),
 		Avatar:          "",
+		AvatarFetchedAt: "",
 		DisplayName:     "Bob <b>Builder</b>",
 		Bio:             "Go and photography",
 		Fields:          nil,

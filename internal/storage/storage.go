@@ -67,6 +67,22 @@ func (s *Store) AvatarsDir() string {
 	return filepath.Join(s.root, "avatars")
 }
 
+// RobotsCachePath returns the path of the persistent robots.txt cache entry
+// for a host (markdown with frontmatter, body is the raw robots.txt).
+func (s *Store) RobotsCachePath(host string) string {
+	return filepath.Join(s.root, "cache", "robots", SanitizeName(host)+".md")
+}
+
+// HasAvatar reports whether a downloaded avatar file exists. Names with
+// directory components are rejected.
+func (s *Store) HasAvatar(name string) bool {
+	if name == "" || name != filepath.Base(name) {
+		return false
+	}
+	info, err := os.Stat(filepath.Join(s.AvatarsDir(), name))
+	return err == nil && !info.IsDir()
+}
+
 // SaveAvatar writes a downloaded avatar image into the avatars directory.
 // The name must be a sanitized file name without directory components.
 func (s *Store) SaveAvatar(name string, data []byte) error {
@@ -376,6 +392,7 @@ func (s *Store) EnsureUserStub(acct, source string) (*model.User, bool, error) {
 		Instance:        model.DomainOf(acct, ""),
 		URL:             model.ProfileURL(acct),
 		Avatar:          "",
+		AvatarFetchedAt: "",
 		DisplayName:     "",
 		Bio:             "",
 		Fields:          nil,
