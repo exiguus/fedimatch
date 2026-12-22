@@ -15,51 +15,131 @@ fedimatch is a **gentle fediverse crawler and matching bot**. It should:
    profile per user, and grow a map of how instances are connected.
 3. Match crawled user profiles against the owner's interest profile and send
    **one good match per day at 12:00 (noon) via Telegram**, with a link to the
-   fediverse account to follow.
+   local profile page (with link preview).
 4. Generate a static website from the markdown data after each run.
 5. Run everything in Docker; storage is a host-mounted `/data` volume; cron
    jobs are triggered from the host.
 
 ## Current state
 
-Rebranded skeleton based on wdns. What exists today:
+All core packages are implemented, tested and lint-clean:
 
-- HTTP server (`main.go`, root package `fedimatch`) with graceful shutdown.
-- `GET /healthz`, `GET /health` — probes; `GET /api/v1/status` — rate-limited
-  status endpoint that exercises the limiter/client-IP machinery.
-- Per-client rate limiting (`internal/ratelimit`), trusted-proxy client IP
-  extraction (`internal/handler/clientip.go`, `internal/config`).
-- Dotenv loading (`internal/config.LoadDotEnv`): the app reads the gitignored
-  `.env` at startup; real environment variables take precedence.
-- Full tooling: Makefile, multi-stage Dockerfile, docker-compose (reads
-  `.env` via `env_file` and interpolates `${PORT}` for the port mapping and
-  healthcheck), strict golangci-lint config, gitleaks secret scanning,
-  GitHub workflows (lint/test/gitleaks/build/e2e/trivy/GHCR publish).
-
-**No fediverse logic exists yet.** Do not assume crawlers, profiles or
-matching are implemented.
+- **CLI** (`internal/cli`): subcommands `serve` (default), `profile`, `crawl`,
+  `maps`, `match`, `notify`, `sitegen`, `run` (pipeline: crawl → maps → match →
+  sitegen), `help`. Loads `.env`, builds config/logger/storage, dispatches.
+- **HTTP server** (root package `fedimatch`, `main.go`): `Run(cfg, logger)`
+  with graceful shutdown; serves `GET /healthz`, `GET /health`,
+  `GET /api/v1/status` (rate-limited) and the **generated static website at
+  `/`** (`internal/handler/static.go`, placeholder page until the first
+  sitegen run).
+- **`internal/crawler`**: polite HTTP client (robots.txt RFC 9309 subset,
+  delays + crypto/rand jitter, crawl-delay, per-run budget, typed errors) +
+  Mastodon-compatible API client (instance v1/v2, nodeinfo, peers, directory,
+  account lookup, statuses, following/followers — first page only) + crawl
+  `Runner` (queue building from known instances, owner network — including
+  status interactions — and user homes; per-instance info/peers/directory/
+  users; connection recording from follow lists **and** from boosts/mentions
+  inside statuses; markdown persistence). `StatusAccounts` extracts
+  boost/mention accounts from statuses with self-exclusion, dedupe and
+  boost-over-mention precedence.
+- **`internal/profile`**: owner profile builder — lookup, statuses,
+  following/followers, weighted interest vector (own bio 5.0 > boosted
+  content 3.0 > profile fields 2.0 > follow bios 2.0/√n > display name 1.0 >
+  own posts 1.0; hashtags are collected separately, not vectorized), stub
+  creation for the own network **and** for boosted/mentioned accounts, saves
+  `me.md` (with `boosted` / `mentioned` / `hashtags` lists).
+- **`internal/matching`**: scorer — similarity is split 50/50 between content
+  cosine and hashtag cosine; score = 0.55·similarity + 0.25·jaccard network +
+  0.20·quality, plus follower bonus, with language penalty; eligibility
+  excludes stubs, bots, self and already-followed accounts (previously-sent
+  are excluded at selection); writes `matches/latest.md`; `NextUnsent` picks
+  the next daily candidate. Full algorithm: [docs/matching.md](docs/matching.md).
+- **`internal/maps`**: generates `map-instances.md` (overview links
+  only) plus one `maps/<domain>.md` sub-map per reachable instance with
+  that instance's small mermaid chart (80 link edges max, stale sub-maps
+  removed), and `map-users.md` (overview links only) plus one
+  `maps/<acct>.md` sub-map per connected user (30 follow edges per chart,
+  only nodes with drawn edges declared, stale sub-maps removed);
+  blacklisted domains are filtered from all maps, graphs and tables.
+  The instance map only contains instances that answered with HTTP 200
+  (possibly after a redirect, `crawl_status: ok`); chart edges only
+  connect such reachable instances.
+- **`internal/notify`**: Telegram sender — picks the best unsent match above
+  `MATCH_MIN_SCORE`, sends an HTML message with score/reasons and a link to
+  the local profile page only (web page preview enabled; the preview image
+  comes from the user page's OpenGraph tags), records history in `matches/`.
+- **`internal/sitegen`**: static website generator (html/template + goldmark
+  safe-mode markdown) into `<data>/site/`: overview, user list (keywords +
+  linked hashtags columns, top-match highlighting) + per-user pages (avatar
+  image, keyword/hashtag lists, dates table at the bottom), instance list +
+  per-instance pages (dates table), maps page (links only) plus one sub-page
+  `maps/<domain>.html` / `maps/<acct>.html` per sub-map of both
+  families, named after the instance or user, with prev/next navigation
+  within each family (markdown file links rewritten to the HTML pages,
+  charts render with mermaid via CDN at natural size with scroll containers,
+  degrades to text), matches page, shared CSS.
+  Downloaded avatars from `<data>/avatars/` are copied into the site.
+  User pages carry OpenGraph meta tags (og:title, og:image = avatar,
+  og:url; absolute URLs built from `WEB_BASE_URL`) so Telegram link
+  previews render the match's profile picture.
+  Rebuilds the directory from scratch each run (stale pages disappear);
+  raw HTML in bios is omitted. Users with a match score >=
+  `MATCH_HIGHLIGHT_SCORE` (default 0.8) are highlighted.
+- **`internal/storage`**, **`internal/model`**, **`internal/textvec`**:
+  markdown+YAML-frontmatter store (atomic writes, idempotent merging), domain
+  types, TF-like token vectors. Tokenization drops URLs/handles, short tokens,
+  numbers, EN+DE stopwords, noise words and EN+DE verbs (nouns/names are
+  kept); users can add words via `TEXT_EXTRA_STOPWORDS`.
+- **Tooling**: Makefile, multi-stage Dockerfile (`CMD ["serve"]`,
+  `FEDIMATCH_DATA_DIR=/data`, non-root UID 1000), docker-compose (env_file +
+  `./data:/data` mount + `FEDIMATCH_DATA_DIR=/data` override), host cron
+  scripts in `scripts/` + `scripts/crontab.example`, strict golangci-lint,
+  gitleaks, GitHub workflows.
 
 ## Project structure
 
 | Path | Purpose |
 |---|---|
-| `main.go` | Root package `fedimatch`, server startup (`Run()`). |
-| `cmd/fedimatch/` | Executable entrypoint, calls `fedimatch.Run()`. |
+| `main.go` | Root package `fedimatch`: `Run(cfg, logger)` server bootstrap + `newMux` handler tree. |
+| `cmd/fedimatch/main.go` | Executable entrypoint: `os.Exit(cli.Main(os.Args[1:]))`. |
+| `internal/cli/` | Subcommand dispatch, dotenv/config loading, logger setup. |
 | `internal/api/` | Wire types for the HTTP API. |
-| `internal/config/` | Environment configuration: dotenv loader, `Load()` with all limits, defaults and hard caps, trusted proxies. |
-| `internal/handler/` | HTTP handlers, client IP extraction. |
-| `internal/ratelimit/` | Per-client rate limiter (web service; the crawler needs its own polite delays, see below). |
+| `internal/config/` | Dotenv loader, `Load()` with all limits, defaults, hard caps, trusted proxies, own-domain derivation. |
+| `internal/crawler/` | Polite client, robots.txt parser, Mastodon API, crawl runner. |
+| `internal/handler/` | HTTP handlers, client IP extraction, static site serving. |
+| `internal/maps/` | Fediverse map markdown generation. |
+| `internal/matching/` | User-to-owner scoring and latest-matches file. |
+| `internal/model/` | Domain types stored as markdown frontmatter. |
+| `internal/notify/` | Daily Telegram match sender. |
+| `internal/profile/` | Owner profile builder. |
+| `internal/ratelimit/` | Per-client rate limiter (web service). |
+| `internal/sitegen/` | Static website generator. |
+| `internal/storage/` | Markdown + YAML frontmatter persistence. |
+| `internal/textvec/` | Token vectors, cosine similarity, HTML stripping. |
+| `scripts/` | Host cron job scripts (`daily-pipeline.sh`, `daily-notify.sh`, `weekly-profile.sh`, `lib.sh`) + `crontab.example`. |
 | `.env` | **Gitignored.** All sensitive configuration — never commit. |
 | `.env.example` | Committed sample of `.env` with placeholders — keep in sync. |
-| `.gitleaks.toml` | gitleaks config (extends the default ruleset). |
-| `.dockerignore` | Keeps `.env`, `.git`, `data/`, `bin/` out of the build context. |
 | `Makefile`, `Dockerfile`, `docker-compose.yml` | Build/run tooling — keep updated when names change. |
 | `.golangci.yml` | Strict lint config — authoritative, see conventions below. |
 | `.github/workflows/` | CI: lint, test, gitleaks, image build, e2e, trivy, GHCR publish. |
-| `AGENT.md` | This file. |
+| `AGENT.md`, `PLAYBOOK.md`, `README.md` | Working agreement, mission/decision log, user docs. |
+| `docs/matching.md` | The matching algorithm reference — update with every algorithm change. |
 
-Planned packages (roadmap): `internal/crawler`, `internal/profile`,
-`internal/matching`, `internal/maps`, `internal/notify`, `internal/sitegen`.
+Data layout inside the data directory (`./data` locally, `/data` in Docker):
+
+```text
+me.md                     owner profile + interest vector
+users/<acct>.md           one profile per discovered user
+instances/<domain>.md     one profile per discovered instance
+map-instances.md          generated instance map (sub-map overview links)
+maps/<domain>.md          one instance sub-map chart per reachable instance
+map-users.md              generated user map (sub-map overview links)
+maps/<acct>.md            one user sub-map chart per connected user
+avatars/<acct>.<ext>      downloaded user profile pictures (raster only)
+matches/latest.md         latest scored candidates
+matches/<date>_<acct>.md  sent-match history
+site/                     generated static website
+```
 
 ## Commands
 
@@ -70,26 +150,58 @@ make test          # go test ./... -v
 make secrets-scan  # gitleaks detect (scans git history for leaked secrets)
 make build         # bin/fedimatch
 make docker-build  # image fedimatch:local
-make docker-run    # docker compose up --build
+make data-dir      # create ./data for the compose bind mount
+make docker-run    # docker compose up --build (website on $PORT)
+make pipeline      # one-shot: docker compose run --rm --no-deps fedimatch run
+make notify        # one-shot: docker compose run --rm --no-deps fedimatch notify
+make profile       # one-shot: docker compose run --rm --no-deps fedimatch profile
 ```
+
+CLI subcommands (local binary or `docker compose run --rm --no-deps fedimatch <cmd>`):
+
+```bash
+./bin/fedimatch serve     # HTTP server + static website (default)
+./bin/fedimatch profile   # refresh me.md from the home instance (weekly cron)
+./bin/fedimatch crawl     # politely crawl the next batch of instances
+./bin/fedimatch maps      # regenerate map-instances.md / map-users.md
+./bin/fedimatch match     # score all users, write matches/latest.md
+./bin/fedimatch notify    # send the best unsent match via Telegram (12:00 cron)
+./bin/fedimatch sitegen   # regenerate the static website
+./bin/fedimatch run       # pipeline: crawl -> maps -> match -> sitegen
+./bin/fedimatch help      # usage
+```
+
+Host cron (see `scripts/crontab.example`): daily pipeline 11:30, daily notify
+12:00, weekly profile Sunday 03:00. The scripts `flock` per job so overlapping
+runs never happen.
 
 ## Code conventions
 
 Enforced by `.golangci.yml` (very strict — run `make lint` before finishing):
 
-- `log/slog` for logging, never the `log` package (except `main.go` files).
-- No package-level variables (`gochecknoglobals`); constants are fine.
+- `log/slog` for logging, never the `log` package; no global loggers
+  (`sloglint no-global: all`); use `InfoContext`/`DebugContext` when a
+  context is in scope.
+- No package-level variables (`gochecknoglobals`); constants are fine. Use
+  `export_test.go` for test-only exports.
 - No magic numbers (`mnd`) — use named constants.
-- Comments end with a period (`godot`).
+- Comments end with a period (`godot`); lines ≤ 120 chars (`golines`).
 - Tests live in separate `xxx_test` packages (`testpackage`).
-- Small, simple functions (`funlen`, `cyclop`, `gocognit`, `nestif`).
-- `math/rand/v2`, not `math/rand` (`depguard`).
-- Wrap errors with `%w` (`errorlint`); HTTP requests always carry a context
-  (`noctx`) and response bodies are closed (`bodyclose`).
-- Exported types/functions need doc comments; struct fields used in
-  (un)marshaling need tags (`musttag`).
+- Small, simple functions (`funlen` 100/50, `cyclop`, `gocognit` ≤ 20,
+  `nestif`).
+- Wrap errors with `%w` (`errorlint`, `wrapcheck`); HTTP requests always
+  carry a context (`noctx`) and response bodies are closed (`bodyclose`).
 - Struct literals must initialize **all** fields (`exhaustruct`) — use
-  explicit `nil`/`0`/`false` for unset fields.
+  explicit `nil`/`0`/`false` for unset fields. When adding a field to a
+  config/model struct, update **every** literal (grep for `StructName{`).
+- Exported types/functions need doc comments; struct fields used in
+  (un)marshaling need both `json` and `yaml` tags, json first (`musttag`,
+  `tagalign`).
+- `govet` runs with `enable-all` and strict shadowing — avoid `if err := ...`
+  when `err` already exists in scope; use prefixed names (`serr`, `werr`,
+  `rerr`, ...).
+- Descriptive variable names (`varnamelen`); `crypto/rand`, not `math/rand`
+  (`gosec`).
 
 ## Domain rules (non-negotiable)
 
@@ -102,6 +214,14 @@ invalid or negative values fall back to the defaults in `internal/config`.
 
 - **Respect `robots.txt`** of every instance: parse it, honor
   `Disallow`/`Allow` and `Crawl-delay` for our user agent.
+  - **Exception (owner decision): robots.txt is ignored for the owner's own
+    instance only** — the domain derived from `FEDIMATCH_HANDLE`
+    (`config.Crawl.OwnDomain`). Controlled by
+    `CRAWL_IGNORE_ROBOTS_OWN_INSTANCE` (default `true`); set to `false` to
+    enforce robots.txt everywhere. The exception is logged once per host at
+    WARN level (`robots.txt ignored for own instance`) so it stays visible in
+    logs. Every other instance is always checked — this exception must never
+    be widened to other hosts.
 - **Delays between requests**: `CRAWL_DELAY_SECONDS` + `CRAWL_JITTER_SECONDS`
   (defaults 3s + 2s); identify ourselves with a descriptive `User-Agent`
   (`CRAWL_USER_AGENT`) including a contact.
@@ -115,20 +235,59 @@ invalid or negative values fall back to the defaults in `internal/config`.
 - The 10/10 limits are **hard caps enforced in code**
   (`config.HardCapInstancesPerRun`, `config.HardCapUsersPerInstance`):
   configuration may lower them, never raise them above 10/10.
+- **Instance blacklist** (`CRAWL_INSTANCE_BLACKLIST`, comma-separated domain
+  suffixes): an entry matches the domain itself **and all its subdomains**
+  (`trolls.example` blocks `32903.trolls.example`). Enforced in
+  the crawl queue, peer and connection recording, owner-network stub
+  creation, matching eligibility and map generation — blacklisted domains
+  never enter the data or the maps.
+
+### Instance software notes (learned from live testing)
+
+- The owner's instance runs **snac** (minimalist C server),
+  not Mastodon. Its Mastodon-compatible API is partial: account lookup and
+  statuses work, but `following`/`followers` return empty lists,
+  `followers_count`/`following_count` are 0, and `/api/v2/instance` 404s.
+- **Discovery from toots (the snac fallback)**: accounts are also discovered
+  from the statuses themselves — boost authors (`reblog.account`) and
+  mentioned accounts (`mentions`) — via `crawler.StatusAccounts`. This needs
+  **zero extra requests** (the data is inside the already-fetched statuses)
+  and keeps discovery and the fediverse map growing on instances with empty
+  follow APIs. Boosted content additionally feeds the owner interest vector
+  (weight 3.0, between own bio 5.0 and own posts 1.0). Profile-side stubs
+  ride on `PROFILE_CREATE_STUBS`, crawl-side on `CRAWL_FETCH_CONNECTIONS`.
+  Consequence on snac: the follow-graph network-overlap matching signal
+  stays empty; content similarity carries matching there. Do not "fix" this
+  by scraping HTML or bypassing limits without discussing it first.
+- Non-Mastodon instances may 404 on some API endpoints; treat that as
+  "unsupported", skip gently, and record the status in the instance file.
 
 ### Data & storage
 
 - All persistent runtime data lives in **markdown files with YAML frontmatter**
-  in the data directory (`/data` inside Docker, host-mounted, gitignored):
-  - `me.md` — owner profile + interest vector.
-  - `users/<acct>.md` — one profile per discovered user, linked to their home
-    instance.
-  - `instances/<domain>.md` — per instance: users found, profiles created,
-    links to other instances.
-  - `map-instances.md`, `map-users.md` — generated connection maps.
-  - `matches/` — match history and latest candidates.
+  in the data directory (`/data` inside Docker, host-mounted, gitignored) —
+  see the layout above.
 - Writes must be idempotent/merging: re-crawling updates existing files
   instead of duplicating them.
+- The static website (`site/`) is a pure function of the markdown files:
+  regenerate it after data changes (`sitegen` or the `run` pipeline); it
+  rebuilds from scratch so stale pages disappear.
+
+### Matching algorithm (invariants)
+
+The full algorithm is documented in [docs/matching.md](docs/matching.md);
+these invariants must hold in code:
+
+- **Nouns and names are kept, verbs dropped** (list-based EN/DE verb filters
+  in `internal/textvec`); URLs, handles, numbers, short tokens, stopwords and
+  noise words never become interest terms.
+- **Hashtags are a separate 50/50 matching component**, never merged into
+  content vectors; top 10 displayed, linked to the instance tag page.
+- **Content vectors are capped at 50 terms**; owner vector weights live in
+  `internal/profile`, user vector weights in `internal/crawler`, score weights
+  in `internal/matching` — all named constants.
+- Any change to tokenization, weights, caps or scoring must update
+  `docs/matching.md` in the same change.
 
 ### Secrets & sensitive data
 
@@ -149,38 +308,26 @@ invalid or negative values fall back to the defaults in `internal/config`.
   the port mapping; direct `docker run` uses `--env-file .env`. The Dockerfile
   never sees it (`.dockerignore`) — image builds must stay secret-free.
 - The owner's own instance (see `FEDIMATCH_HANDLE`) may be used for gentle
-  testing: few requests, long delays.
+  testing: few requests, long delays, separate `FEDIMATCH_DATA_DIR` so real
+  data stays untouched.
 - **gitleaks** guards against accidents: `make secrets-scan` (also a CI step
   and part of `make all`). It scans git history — anything committed is
   scanned, so prevention via `.gitignore` is the real defense. Optionally run
   `gitleaks protect --staged` as a pre-commit hook.
 - Runtime crawled data (user profiles, instance maps) lives in the gitignored
   `data/` directory, not in the repo.
-
-## Roadmap
-
-1. `internal/crawler` — polite HTTP client (robots.txt, delays, jitter,
-   budget — all from `config.Config`) + Mastodon-compatible API (instance
-   info, peers, directory, account, statuses, following/followers — first page
-   only).
-2. `internal/profile` — build/refresh `me.md` (interests from bio, posts,
-   follows, followers).
-3. `internal/matching` — interest vectors + scoring (content similarity,
-   network overlap, activity quality); exclude bots, stubs, already-followed
-   and previously-sent accounts.
-4. `internal/maps` — generate the map markdown files.
-5. `internal/notify` — send the daily best match via Telegram (12:00, host
-   cron), record history.
-6. `internal/sitegen` + static serving — website generated from the markdown
-   files after each run.
-7. CLI subcommands (`profile`, `crawl`, `maps`, `match`, `notify`, `sitegen`,
-   `run`, `serve`); Docker `/data` volume; host crontab entries.
+- Never send real Telegram messages during testing without asking the owner;
+  `internal/notify` tests use a fake `httptest` Telegram API.
 
 ## Definition of done
 
 - `make all` passes: golangci-lint clean, tests green, gitleaks clean, build ok.
-- `docker build` works and the container healthcheck passes.
+- `docker build` works; the image entrypoint/CMD are correct
+  (`docker inspect`), one-shot commands run in the container.
 - No sensitive values (credentials, handles, hostnames, real IPs) in any
   committed file — they belong in `.env` only.
-- New crawling behavior respects the gentleness rules above.
+- New crawling behavior respects the gentleness rules above (including the
+  narrow own-instance robots exception).
+- Algorithm changes (tokenization, weights, scoring) update
+  `docs/matching.md` in the same change.
 - This AGENT.md is updated when conventions or structure change.

@@ -18,9 +18,10 @@ func clearEnv(t *testing.T) {
 		"CRAWL_REQUEST_BUDGET", "CRAWL_RECRAWL_HOURS", "CRAWL_STATUSES_PER_USER",
 		"CRAWL_CONNECTIONS_PER_USER", "CRAWL_MAX_STORED_PEERS", "CRAWL_SKIP_BOTS",
 		"CRAWL_FETCH_CONNECTIONS", "CRAWL_TIMEOUT_SECONDS", "CRAWL_USER_AGENT",
+		"CRAWL_IGNORE_ROBOTS_OWN_INSTANCE", "CRAWL_INSTANCE_BLACKLIST",
 		"PROFILE_STATUSES_LIMIT", "PROFILE_CONNECTIONS_LIMIT", "PROFILE_MAX_INTERESTS",
 		"PROFILE_CREATE_STUBS",
-		"MATCH_LANGUAGES", "MATCH_MIN_SCORE", "MATCH_TOP_N",
+		"MATCH_LANGUAGES", "MATCH_MIN_SCORE", "MATCH_TOP_N", "MATCH_HIGHLIGHT_SCORE",
 		"TELEGRAM_TOKEN", "TELEGRAM_CHAT_ID",
 	}
 	for _, key := range keys {
@@ -119,6 +120,35 @@ func TestLoadHardCaps(t *testing.T) {
 	}
 }
 
+func TestLoadOwnInstanceDomain(t *testing.T) {
+	clearEnv(t)
+	t.Setenv("FEDIMATCH_HANDLE", "@owner@home.example")
+
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatalf("Load failed: %v", err)
+	}
+	if cfg.Crawl.OwnDomain != "home.example" {
+		t.Errorf("OwnDomain: expected home.example, got %q", cfg.Crawl.OwnDomain)
+	}
+	if !cfg.Crawl.IgnoreRobotsOwnInstance {
+		t.Errorf("IgnoreRobotsOwnInstance: expected default true")
+	}
+}
+
+func TestLoadOwnInstanceDomainInvalidHandle(t *testing.T) {
+	clearEnv(t)
+	t.Setenv("FEDIMATCH_HANDLE", "not-a-handle")
+
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatalf("Load failed: %v", err)
+	}
+	if cfg.Crawl.OwnDomain != "" {
+		t.Errorf("OwnDomain: expected empty for invalid handle, got %q", cfg.Crawl.OwnDomain)
+	}
+}
+
 func TestLoadInvalidValuesFallBack(t *testing.T) {
 	clearEnv(t)
 	t.Setenv("CRAWL_DELAY_SECONDS", "abc")
@@ -145,5 +175,48 @@ func TestLoadInvalidValuesFallBack(t *testing.T) {
 	}
 	if !cfg.Crawl.SkipBots {
 		t.Errorf("SkipBots: expected default true")
+	}
+}
+
+func TestBlacklisted(t *testing.T) {
+	t.Parallel()
+	cfg := config.CrawlConfig{
+		MaxInstancesPerRun: 0, MaxUsersPerInstance: 0, Delay: 0, Jitter: 0,
+		BetweenInstances: 0, RequestBudget: 0, RecrawlInterval: 0, StatusesPerUser: 0,
+		ConnectionsPerUser: 0, MaxStoredPeers: 0, SkipBots: false, FetchConnections: false,
+		Timeout: 0, UserAgent: "", OwnDomain: "", IgnoreRobotsOwnInstance: false,
+		InstanceBlacklist: []string{"trolls.example"},
+	}
+	tests := []struct {
+		name   string
+		domain string
+		want   bool
+	}{
+		{name: "exact match", domain: "trolls.example", want: true},
+		{name: "subdomain", domain: "32903.trolls.example", want: true},
+		{name: "deep subdomain", domain: "8nddo8r8j8e.trolls.example", want: true},
+		{name: "case insensitive", domain: "ABC.Trolls.Example", want: true},
+		{name: "other domain", domain: "example.com", want: false},
+		{name: "no dot boundary", domain: "nottrolls.example", want: false},
+		{name: "empty domain", domain: "", want: false},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			if got := cfg.Blacklisted(test.domain); got != test.want {
+				t.Errorf("Blacklisted(%q) = %t, want %t", test.domain, got, test.want)
+			}
+		})
+	}
+	// An empty blacklist matches nothing.
+	empty := config.CrawlConfig{
+		MaxInstancesPerRun: 0, MaxUsersPerInstance: 0, Delay: 0, Jitter: 0,
+		BetweenInstances: 0, RequestBudget: 0, RecrawlInterval: 0, StatusesPerUser: 0,
+		ConnectionsPerUser: 0, MaxStoredPeers: 0, SkipBots: false, FetchConnections: false,
+		Timeout: 0, UserAgent: "", OwnDomain: "", IgnoreRobotsOwnInstance: false,
+		InstanceBlacklist: nil,
+	}
+	if empty.Blacklisted("trolls.example") {
+		t.Errorf("empty blacklist must not match")
 	}
 }

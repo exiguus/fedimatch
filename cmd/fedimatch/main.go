@@ -1,7 +1,11 @@
 package main
 
-import "github.com/exiguus/fedimatch"
+import (
+	"os"
+
+	"github.com/exiguus/fedimatch/internal/cli"
+)
 
 func main() {
-	fedimatch.Run()
+	os.Exit(cli.Main(os.Args[1:]))
 }

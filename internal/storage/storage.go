@@ -1,0 +1,472 @@
+// Package storage reads and writes the markdown files with YAML frontmatter
+// that hold all persistent fedimatch state.
+package storage
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"gopkg.in/yaml.v3"
+
+	"github.com/exiguus/fedimatch/internal/model"
+)
+
+const (
+	dirPerm          = 0o755
+	filePerm         = 0o644
+	frontmatterDelim = "---"
+)
+
+// FormatError is returned for malformed markdown documents.
+type FormatError struct {
+	Path string
+}
+
+func (e *FormatError) Error() string {
+	return "invalid markdown frontmatter in " + e.Path
+}
+
+// Store provides access to the markdown data files below a root directory.
+type Store struct {
+	root string
+	now  func() time.Time
+}
+
+// New returns a Store rooted at the given data directory.
+func New(root string) *Store {
+	return &Store{root: root, now: time.Now}
+}
+
+// NewWithClock returns a Store with a custom clock (used in tests).
+func NewWithClock(root string, now func() time.Time) *Store {
+	return &Store{root: root, now: now}
+}
+
+// Root returns the data directory of the store.
+func (s *Store) Root() string {
+	return s.root
+}
+
+// MePath returns the path of the owner profile file.
+func (s *Store) MePath() string {
+	return filepath.Join(s.root, "me.md")
+}
+
+// UsersDir returns the directory holding user profile files.
+func (s *Store) UsersDir() string {
+	return filepath.Join(s.root, "users")
+}
+
+// AvatarsDir returns the directory holding downloaded user avatar images.
+func (s *Store) AvatarsDir() string {
+	return filepath.Join(s.root, "avatars")
+}
+
+// SaveAvatar writes a downloaded avatar image into the avatars directory.
+// The name must be a sanitized file name without directory components.
+func (s *Store) SaveAvatar(name string, data []byte) error {
+	if err := os.MkdirAll(s.AvatarsDir(), dirPerm); err != nil {
+		return fmt.Errorf("create avatars directory: %w", err)
+	}
+	if err := os.WriteFile(filepath.Join(s.AvatarsDir(), name), data, filePerm); err != nil {
+		return fmt.Errorf("write avatar %s: %w", name, err)
+	}
+	return nil
+}
+
+// InstancesDir returns the directory holding instance profile files.
+func (s *Store) InstancesDir() string {
+	return filepath.Join(s.root, "instances")
+}
+
+// MatchesDir returns the directory holding match files.
+func (s *Store) MatchesDir() string {
+	return filepath.Join(s.root, "matches")
+}
+
+// SiteDir returns the directory the static website is generated into.
+func (s *Store) SiteDir() string {
+	return filepath.Join(s.root, "site")
+}
+
+// MapInstancesPath returns the path of the generated instance map.
+func (s *Store) MapInstancesPath() string {
+	return filepath.Join(s.root, "map-instances.md")
+}
+
+// MapUsersPath returns the path of the generated user map.
+func (s *Store) MapUsersPath() string {
+	return filepath.Join(s.root, "map-users.md")
+}
+
+// mapsDirName is the subdirectory holding the per-entity sub-maps, named
+// after the instance domain or user acct (sanitized).
+const mapsDirName = "maps"
+
+// MapSubName returns the relative file name of a sub-map,
+// maps/<name>.md, where name is the sanitized instance domain or user acct.
+// Used for markdown links between the main maps and their sub-maps.
+func MapSubName(name string) string {
+	return filepath.Join(mapsDirName, name+".md")
+}
+
+// MapSubPath returns the path of a sub-map file.
+func (s *Store) MapSubPath(name string) string {
+	return filepath.Join(s.root, MapSubName(name))
+}
+
+// ListMapSubNames returns the base names (without .md) of all sub-map files
+// in the maps directory, sorted ascending. User map names contain an @
+// (user@domain), instance map names are plain domains.
+func (s *Store) ListMapSubNames() ([]string, error) {
+	matches, err := filepath.Glob(filepath.Join(s.root, mapsDirName, "*.md"))
+	if err != nil {
+		return nil, fmt.Errorf("glob sub-maps: %w", err)
+	}
+	names := make([]string, 0, len(matches))
+	for _, match := range matches {
+		names = append(names, strings.TrimSuffix(filepath.Base(match), ".md"))
+	}
+	sort.Strings(names)
+	return names, nil
+}
+
+// LatestMatchesPath returns the path of the latest matches file.
+func (s *Store) LatestMatchesPath() string {
+	return filepath.Join(s.MatchesDir(), "latest.md")
+}
+
+// RenderDatesTable renders a markdown "Dates" section with a label/value
+// table from the given pairs, skipping empty values. It is appended at the
+// very bottom of profile bodies. An empty string is returned when no rows
+// remain.
+func RenderDatesTable(rows [][2]string) string {
+	var buf strings.Builder
+	buf.WriteString("\n## Dates\n\n")
+	buf.WriteString("| Field | Value |\n")
+	buf.WriteString("|---|---|\n")
+	written := 0
+	for _, row := range rows {
+		if row[1] == "" {
+			continue
+		}
+		fmt.Fprintf(&buf, "| %s | %s |\n", row[0], row[1])
+		written++
+	}
+	if written == 0 {
+		return ""
+	}
+	return buf.String()
+}
+
+// SanitizeName makes a string safe for use as a file name.
+func SanitizeName(name string) string {
+	var buf strings.Builder
+	for _, r := range name {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9',
+			r == '.', r == '@', r == '-', r == '_':
+			buf.WriteRune(r)
+		default:
+			buf.WriteRune('_')
+		}
+	}
+	out := buf.String()
+	if out == "" || out == "." || out == ".." {
+		return "_"
+	}
+	return out
+}
+
+// UserPath returns the file path for a user acct.
+func (s *Store) UserPath(acct string) string {
+	return filepath.Join(s.UsersDir(), SanitizeName(acct)+".md")
+}
+
+// InstancePath returns the file path for an instance domain.
+func (s *Store) InstancePath(domain string) string {
+	return filepath.Join(s.InstancesDir(), SanitizeName(domain)+".md")
+}
+
+// SplitMarkdown splits a markdown document into frontmatter YAML and body.
+func SplitMarkdown(data []byte) ([]byte, string, error) {
+	text := strings.ReplaceAll(string(data), "\r\n", "\n")
+	if !strings.HasPrefix(text, frontmatterDelim+"\n") {
+		return nil, "", &FormatError{Path: "<memory>"}
+	}
+	rest := text[len(frontmatterDelim)+1:]
+	idx := strings.Index(rest, "\n"+frontmatterDelim+"\n")
+	if idx < 0 {
+		return nil, "", &FormatError{Path: "<memory>"}
+	}
+	fm := []byte(rest[:idx])
+	body := rest[idx+len("\n"+frontmatterDelim+"\n"):]
+	return fm, strings.TrimPrefix(body, "\n"), nil
+}
+
+// ReadMarkdown reads a markdown file and unmarshals its frontmatter into fm.
+// It returns the markdown body. os.ErrNotExist is wrapped and can be checked
+// with errors.Is.
+func (s *Store) ReadMarkdown(path string, target any) (string, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", fmt.Errorf("read %s: %w", path, err)
+	}
+	raw, body, err := SplitMarkdown(data)
+	if err != nil {
+		return "", fmt.Errorf("%s: %w", path, err)
+	}
+	if len(raw) > 0 {
+		if uerr := yaml.Unmarshal(raw, target); uerr != nil {
+			return "", fmt.Errorf("parse frontmatter %s: %w", path, uerr)
+		}
+	}
+	return body, nil
+}
+
+// WriteMarkdown writes a markdown file with frontmatter atomically
+// (temporary file + rename).
+func (s *Store) WriteMarkdown(path string, target any, body string) error {
+	raw, err := yaml.Marshal(target)
+	if err != nil {
+		return fmt.Errorf("marshal frontmatter %s: %w", path, err)
+	}
+	var buf strings.Builder
+	buf.WriteString(frontmatterDelim + "\n")
+	buf.Write(raw)
+	buf.WriteString(frontmatterDelim + "\n\n")
+	buf.WriteString(strings.TrimSpace(body))
+	buf.WriteString("\n")
+	if mkdirErr := os.MkdirAll(filepath.Dir(path), dirPerm); mkdirErr != nil {
+		return fmt.Errorf("mkdir for %s: %w", path, mkdirErr)
+	}
+	tmp := path + ".tmp"
+	if werr := os.WriteFile(tmp, []byte(buf.String()), filePerm); werr != nil {
+		return fmt.Errorf("write %s: %w", tmp, werr)
+	}
+	if rerr := os.Rename(tmp, path); rerr != nil {
+		return fmt.Errorf("rename %s: %w", tmp, rerr)
+	}
+	return nil
+}
+
+// LoadMe loads the owner profile. It returns nil (without error) when the
+// file does not exist yet.
+func (s *Store) LoadMe() (*model.Me, string, error) {
+	var owner model.Me
+	body, err := s.ReadMarkdown(s.MePath(), &owner)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, "", nil
+		}
+		return nil, "", err
+	}
+	return &owner, body, nil
+}
+
+// SaveMe writes the owner profile.
+func (s *Store) SaveMe(owner *model.Me, body string) error {
+	return s.WriteMarkdown(s.MePath(), owner, body)
+}
+
+// LoadUser loads a user profile by acct. It returns nil (without error) when
+// the file does not exist yet.
+func (s *Store) LoadUser(acct string) (*model.User, string, error) {
+	var user model.User
+	body, err := s.ReadMarkdown(s.UserPath(acct), &user)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, "", nil
+		}
+		return nil, "", err
+	}
+	return &user, body, nil
+}
+
+// SaveUser writes a user profile.
+func (s *Store) SaveUser(user *model.User, body string) error {
+	return s.WriteMarkdown(s.UserPath(user.Acct), user, body)
+}
+
+// ListUsers loads all user profiles from the users directory.
+func (s *Store) ListUsers() ([]*model.User, error) {
+	entries, err := os.ReadDir(s.UsersDir())
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("read users dir: %w", err)
+	}
+	users := make([]*model.User, 0, len(entries))
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".md") {
+			continue
+		}
+		var user model.User
+		if _, lerr := s.ReadMarkdown(filepath.Join(s.UsersDir(), entry.Name()), &user); lerr != nil {
+			return nil, lerr
+		}
+		users = append(users, &user)
+	}
+	return users, nil
+}
+
+// LoadInstance loads an instance profile by domain. It returns nil (without
+// error) when the file does not exist yet.
+func (s *Store) LoadInstance(domain string) (*model.Instance, string, error) {
+	var inst model.Instance
+	body, err := s.ReadMarkdown(s.InstancePath(domain), &inst)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, "", nil
+		}
+		return nil, "", err
+	}
+	return &inst, body, nil
+}
+
+// SaveInstance writes an instance profile.
+func (s *Store) SaveInstance(inst *model.Instance, body string) error {
+	return s.WriteMarkdown(s.InstancePath(inst.Domain), inst, body)
+}
+
+// ListInstances loads all instance profiles from the instances directory.
+func (s *Store) ListInstances() ([]*model.Instance, error) {
+	entries, err := os.ReadDir(s.InstancesDir())
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("read instances dir: %w", err)
+	}
+	instances := make([]*model.Instance, 0, len(entries))
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".md") {
+			continue
+		}
+		var inst model.Instance
+		if _, lerr := s.ReadMarkdown(filepath.Join(s.InstancesDir(), entry.Name()), &inst); lerr != nil {
+			return nil, lerr
+		}
+		instances = append(instances, &inst)
+	}
+	return instances, nil
+}
+
+// EnsureUserStub returns the existing user profile or creates a stub profile
+// for an account that was only seen in a connection list. The second return
+// value reports whether a new stub was created.
+func (s *Store) EnsureUserStub(acct, source string) (*model.User, bool, error) {
+	existing, _, err := s.LoadUser(acct)
+	if err != nil {
+		return nil, false, err
+	}
+	if existing != nil {
+		return existing, false, nil
+	}
+	stub := &model.User{
+		Type:           model.TypeUser,
+		Acct:           acct,
+		Username:       model.UsernameOf(acct),
+		Instance:       model.DomainOf(acct, ""),
+		URL:            model.ProfileURL(acct),
+		Avatar:         "",
+		DisplayName:    "",
+		Bio:            "",
+		Fields:         nil,
+		Hashtags:       nil,
+		Keywords:       nil,
+		FollowersCount: 0,
+		FollowingCount: 0,
+		StatusesCount:  0,
+		Bot:            false,
+		CreatedAt:      "",
+		LastStatusAt:   "",
+		LastCrawled:    "",
+		FirstSeen:      s.now().UTC().Format(time.RFC3339),
+		Stub:           true,
+		Source:         source,
+		Following:      nil,
+		Followers:      nil,
+		Languages:      nil,
+	}
+	body := "# " + acct + "\n\nStub profile (seen via " + source + "), not yet crawled.\n"
+	if serr := s.SaveUser(stub, body); serr != nil {
+		return nil, false, serr
+	}
+	return stub, true, nil
+}
+
+// EnsureInstanceStub returns the existing instance profile or creates a stub
+// for a newly discovered domain. The second return value reports whether a
+// new stub was created.
+func (s *Store) EnsureInstanceStub(domain, via string) (*model.Instance, bool, error) {
+	existing, _, err := s.LoadInstance(domain)
+	if err != nil {
+		return nil, false, err
+	}
+	if existing != nil {
+		return existing, false, nil
+	}
+	stub := &model.Instance{
+		Type:             model.TypeInstance,
+		Domain:           domain,
+		URL:              "https://" + domain,
+		Software:         "",
+		Version:          "",
+		Title:            "",
+		Description:      "",
+		UsersFound:       0,
+		ProfilesCreated:  0,
+		PeersCount:       0,
+		LinkedInstances:  nil,
+		FirstSeen:        s.now().UTC().Format(time.RFC3339),
+		LastCrawled:      "",
+		CrawlStatus:      model.StatusDiscovered,
+		RobotsAllowed:    false,
+		DirectoryEnabled: false,
+		Notes:            "discovered via " + via,
+	}
+	body := "# " + domain + "\n\nDiscovered via " + via + ", not yet crawled.\n"
+	if serr := s.SaveInstance(stub, body); serr != nil {
+		return nil, false, serr
+	}
+	return stub, true, nil
+}
+
+// ListMatchHistory loads all sent-match records from the matches directory
+// (the latest.md candidates file is skipped).
+func (s *Store) ListMatchHistory() ([]*model.Match, error) {
+	entries, err := os.ReadDir(s.MatchesDir())
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("read matches dir: %w", err)
+	}
+	matches := make([]*model.Match, 0, len(entries))
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".md") || entry.Name() == "latest.md" {
+			continue
+		}
+		var match model.Match
+		if _, lerr := s.ReadMarkdown(filepath.Join(s.MatchesDir(), entry.Name()), &match); lerr != nil {
+			return nil, lerr
+		}
+		matches = append(matches, &match)
+	}
+	return matches, nil
+}
+
+// SaveMatch writes a sent-match record into the matches directory.
+func (s *Store) SaveMatch(match *model.Match) error {
+	name := match.Date + "_" + SanitizeName(match.Acct) + ".md"
+	body := "# Match " + match.Date + ": " + match.Acct + "\n\nScore: " +
+		fmt.Sprintf("%.3f", match.Score) + "\n"
+	return s.WriteMarkdown(filepath.Join(s.MatchesDir(), name), match, body)
+}

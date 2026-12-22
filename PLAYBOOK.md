@@ -1,0 +1,264 @@
+# PLAYBOOK — the fedimatch brief
+
+The original project brief, restructured for later reference. This file holds
+the **what and why**; [AGENT.md](AGENT.md) holds the working agreements
+(conventions, tooling, definition of done).
+
+## 1. Mission
+
+Find fediverse users worth following — automatically, and gently. fedimatch
+builds an interest profile of the owner's account, crawls the fediverse
+politely to discover and profile users, maps how instances connect, matches
+crawled profiles against the owner's interests, and sends one good match per
+day via Telegram with a link to the local profile page (with link preview).
+
+## 2. Core behavior
+
+1. **Own profile & interests.** Use the owner's account to determine who they
+   follow and what their interests are (bio, posts, boosts, follows,
+   followers). Saved as `me.md` and refreshed regularly (about weekly).
+2. **Discovery from the own instance.** Use the owner's instance to find the
+   first links to other fediverse instances (peers, home instances of
+   follows/followers **and of boosted/mentioned accounts from the owner's
+   toots**) as crawl targets.
+3. **User profiling.** On other instances, find users and create a markdown
+   profile per user; also discover which other instances those users are
+   connected to (their follows/followers **and the accounts they boost or
+   mention in their toots**) and adjust the fediverse map.
+4. **Fediverse map.** Generated from all markdown files in `instances/`:
+   per instance how many users were found, how many profiles were created,
+   and how the instance is linked to other instances. One markdown file shows
+   instances and their connections, another shows users and their connections.
+5. **Matching.** Score crawled user profiles against the owner's profile with
+   an algorithm that makes user-to-user matching easy to reason about; send a
+   message with score and reasons plus a link to the local profile page.
+6. **Daily notification.** Send one match per day at **12:00 (noon)** via
+   Telegram — only when a good enough match exists ("if possible").
+7. **Static website.** After each run, generate a static website from the
+   current markdown files (updating/merging them first where necessary:
+   same instance linked, user already exists, ...).
+8. **Near-network discovery.** Find new users to match in the owner's own
+   network: use the current user's follow and follower lists **and the
+   accounts they boost or mention** as seeds for discovery and as matching
+   signal.
+
+## 3. Crawling rules (non-negotiable gentleness)
+
+- Respect `robots.txt` of every instance (Disallow/Allow + Crawl-delay).
+- Crawl with delays between requests (plus jitter) and a descriptive
+  User-Agent with contact.
+- **Max 10 users** profiled per fediverse instance per run.
+- **Never use pagination** — first page of any list endpoint only.
+- **Max 10 instances** crawled in one run.
+- Per-run request budget; back off on HTTP 429; skip on 5xx; re-crawl an
+  instance at most about once per week.
+- These are hard caps, enforced in code (`internal/config`): configuration
+  may lower them, never raise them.
+
+## 4. Data & storage
+
+- All data is stored as **markdown files with YAML frontmatter** (GitHub
+  markdown) in the data directory (`/data` in Docker, host-mounted,
+  gitignored):
+  - `me.md` — owner profile + interest vector.
+  - `users/<acct>.md` — one simple profile file per user with all important
+    information; linked to the instance it was found on and to its home
+    instance; stubs for accounts only seen in connection lists.
+  - `instances/<domain>.md` — instance details: users found, profiles
+    created, links to other instances (with via/count), crawl status.
+  - `map-instances.md`, `map-users.md` — generated connection maps
+    (overview links), with the charts in `maps/<domain>.md` /
+    `maps/<acct>.md` sub-maps.
+  - `matches/` — latest candidates + history of sent matches.
+- Writes are idempotent/merging: re-crawling updates existing files instead
+  of duplicating them.
+
+## 5. Matching algorithm
+
+The full reference (tokenization rules, vector weights, score formula,
+eligibility, selection, tuning knobs, limitations) lives in
+**[docs/matching.md](docs/matching.md)** — update it with every algorithm
+change. In short:
+
+- **Tokenization** drops URLs/handles entirely, short tokens, numbers,
+  stopwords (EN/DE), noise words and **verbs**; **nouns and names are kept**.
+  Users can add words via `TEXT_EXTRA_STOPWORDS`.
+- **Interest vectors**: weighted terms, normalized to max 1.0, capped at 50.
+  Owner: bio 5.0, boosts 3.0, fields 2.0, follow bios 2.0/√n, name 1.0,
+  own posts 1.0. Users: bio 2.0, fields 1.0, name 0.5.
+- **Hashtags** are a separate signal (never merged into content vectors),
+  mixed **50/50** with content cosine similarity; top 10 displayed and linked
+  to the instance tag page.
+- **Score** = 0.55·similarity + 0.25·network jaccard + 0.20·quality
+  (+0.10 follows-you bonus, ×0.3 language penalty, capped at 1.0).
+- Exclusions: bots, stubs, the owner, already-followed accounts, previously
+  sent matches (at selection).
+- Output: score plus human-readable reasons (shared interests, shared
+  hashtags, mutual connections) so every suggestion is explainable; daily
+  send only above `MATCH_MIN_SCORE`.
+
+## 6. Operations
+
+- Everything runs in Docker; storage is a host mount at `/data` outside the
+  image; cron jobs are triggered from the host:
+  - daily pipeline (`crawl → maps → match → sitegen`) before noon,
+  - daily Telegram notification at 12:00,
+  - weekly own-profile refresh.
+- The static website is served by the same image (`serve` command).
+- Telegram credentials and all other configuration (including all limits)
+  live in the gitignored `.env` (reference: `.env.example`).
+
+## 7. Decisions log
+
+- "once a day at 12 am" was clarified to **12:00 noon**.
+- "find new users in the tooth of the current user" was interpreted as: the
+  owner's own network — follow/follower lists seed discovery and matching.
+- Stack: **Go** (module `github.com/exiguus/fedimatch`) with Makefile,
+  multi-stage Dockerfile, compose, strict golangci-lint, GitHub workflows and
+  gitleaks.
+- All configuration — secrets *and* limits — lives in `.env`; defaults and
+  hard caps are enforced in `internal/config`.
+- Storage format: markdown + YAML frontmatter as above; user files named by
+  acct (`user@instance.md`) so names stay unique across instances.
+- **robots.txt exception (owner decision)**: robots.txt is ignored for the
+  owner's own instance only (domain derived from `FEDIMATCH_HANDLE`), because
+  the own instance serves `User-agent: * Disallow: /` which would otherwise
+  block even the owner profile refresh. Controlled by
+  `CRAWL_IGNORE_ROBOTS_OWN_INSTANCE` (default true), logged once per host at
+  WARN. All other instances are always checked.
+- **Instance software finding**: the owner's instance runs **snac**, whose
+  Mastodon-compatible API is partial (lookup/statuses work; following/
+  followers return empty; `/api/v2/instance` 404s). The owner follow graph is
+  therefore empty on snac and matching relies on content similarity there.
+  The crawler degrades gracefully instead of erroring.
+- **Discovery from toots (owner request)**: when the follow API yields
+  nothing, users are pulled from the statuses themselves — boost authors and
+  mentioned accounts (`crawler.StatusAccounts`, zero extra requests, self
+  excluded, deduped, boost precedence). They become stubs (sources `boost` /
+  `mention`), seed the crawl queue via their home instances, and grow the
+  instance map (link origin `status`). Boosted content also feeds the owner
+  interest vector (weight 3.0).
+- Static website: generated into `<data>/site/` by `internal/sitegen`
+  (html/template + goldmark safe mode — raw HTML in bios is omitted),
+  rebuilt from scratch on every run, served at `/` by the `serve` command.
+- Operations: host cron triggers one-shot containers
+  (`docker compose run --rm --no-deps fedimatch <cmd>`) via `scripts/`;
+  daily pipeline 11:30, Telegram notify 12:00, weekly profile Sun 03:00;
+  `flock` prevents overlapping runs.
+- **Hashtags as a separate matching point (owner request)**: hashtags are
+  removed from content vectors and matched as their own cosine component,
+  mixed 50/50 with content. Top 10 hashtags are listed in profiles and on the
+  website profile pages (top 5 in the website user list, next to keywords),
+  each linked to `https://<instance>/tags/<tag>`. Tags that tokenize to
+  nothing (numbers, short, stopwords, verbs) are dropped.
+- **Token hygiene (owner requests)**: tokens shorter than 2 characters, pure
+  numbers, special characters (as separators), EN/DE stopwords
+  ("the", "their", "they", "his", "her", ...), URL/contraction noise words
+  and user-defined `TEXT_EXTRA_STOPWORDS` are dropped. Content keywords are
+  capped at 50 terms.
+- **URLs ignored (owner request)**: full URLs, www-URLs, bare domains
+  (common-TLD allowlist) and mention/email handles are removed before
+  tokenization — no URL part ever becomes an interest term.
+- **Nouns kept, verbs dropped (owner request)**: built-in EN/DE verb lists
+  (base forms + frequent inflections) approximate "Sachwörter statt
+  Tunwörter" without a heavy POS-tagger dependency. Ambiguous words lean
+  verb, except high-value content words like "open" (#OpenSource).
+  Limitation and possible future POS-tagger replacement are documented in
+  `docs/matching.md`.
+- **Crawl queue priority**: the owner's own network (own instance + homes of
+  follows/followers/boosts/mentions) is crawled before peer-discovered
+  instances, so the near network is profiled first.
+- **Instance blacklist (owner request)**: `CRAWL_INSTANCE_BLACKLIST` holds
+  domain suffixes; an entry blocks the domain and all subdomains
+  (`trolls.example` blocks `32903.trolls.example`). Enforced in
+  the crawl queue, peer/connection recording, owner stubs, matching
+  eligibility and map generation; existing blacklisted files were removed
+  from the data directory.
+- **Instance map sub-maps (owner request)**: the instance graph is split
+  into one `maps/<domain>.md` sub-map per reachable instance (the main
+  file `map-instances.md` keeps only the overview links); the website
+  generates one sub-page `maps/<domain>.html` per instance (with
+  back/prev/next links to the neighbouring instances) instead of
+  rendering the charts inline with anchor links. Markdown file links in
+  the map bodies are rewritten to the generated HTML pages. Stale
+  sub-maps are removed on regeneration. Originally these were numbered
+  `map-instances-<n>.md` parts of 50 instances each; renamed to
+  per-instance files named after the domain (owner request).
+- **User map sub-maps (owner request)**: the user follow graph had the same
+  problem — one inline chart with ~200 nodes (follow targets became
+  implicit mermaid nodes) that mermaid could not render. It is now split
+  into **one sub-map per connected user**: `map-users.md` keeps only the
+  overview links, and each `maps/<acct>.md` holds one user's small
+  `flowchart LR` follow chart
+  (30 follow edges per chart, blacklisted targets excluded). Only nodes
+  that take part in a drawn edge are declared (isolated nodes flatten the
+  dagre layout), follow targets get proper labels, and accts stay in code
+  spans so the markdown renderer does not turn them into mailto: links.
+  Charts render at natural size (`useMaxWidth: false` + scroll container)
+  instead of being downscaled into unreadable strips. The website generates
+  one `maps/<acct>.html` sub-page per user via the same sub-page writer
+  as the instance maps, with prev/next navigation within the user family.
+  The map landing page carries no
+  tables anymore — only the overview links (the browsable lists live on the
+  users/instances pages). Originally numbered `map-users-<n>.md` parts;
+  renamed to per-user files named after the acct (owner request).
+- **Instance maps filtered to reachable instances (owner request)**: the
+  instance map (overview, sub-maps, chart nodes and edges) only
+  contains instances whose crawl ended with HTTP 200 — including redirects
+  that end in 200 (`crawl_status: ok`, the Go client follows redirects).
+  Discovered/error/robots-denied instances stay in the data directory and
+  on the instances pages but no longer appear in the maps.
+- **User avatars (owner request)**: full profile crawls download the
+  account's `avatar` image through the polite client (robots.txt, delay,
+  budget apply; failures are non-fatal and keep the previous avatar). Only
+  raster types (png/jpeg/webp/gif/avif) are stored — SVG is skipped so
+  served files cannot carry scripts. Files live in `data/avatars/`, the
+  file name is recorded in the user frontmatter (`avatar:`), sitegen copies
+  them into the site and the user profile page shows the image.
+- **Telegram link preview (owner request)**: the daily message links only to
+  the local profile page (the external follow link was dropped) with the web
+  page preview enabled. User pages emit OpenGraph tags (og:title, og:image =
+  avatar, og:url) with absolute URLs built from `WEB_BASE_URL`, so Telegram
+  renders the match's avatar as the preview image. `WEB_BASE_URL` must be
+  publicly reachable — Telegram fetches the preview server-side, so a
+  localhost URL yields no preview.
+- **Profile dates as tables (owner request)**: created/last-status/
+  last-crawled/first-seen dates render as a table at the very bottom of the
+  markdown profiles (me.md, users, instances) and of the website profile
+  pages.
+- **Top-match highlighting (owner request)**: users with a match score >=
+  `MATCH_HIGHLIGHT_SCORE` (default 0.8) are highlighted in the website user
+  list and on their profile page.
+- **Tag lists on profile pages (owner request)**: keywords and hashtags
+  render as vertical lists on the website profile pages (the inline chip
+  row looked broken).
+- **Landing page top matches**: verified already capped at the 10 highest
+  scores (`topMatchesLimit` in `internal/sitegen`) — no change needed.
+
+## 8. Status
+
+All core packages are implemented, tested and lint-clean: CLI with
+subcommands (`serve`, `profile`, `crawl`, `maps`, `match`, `notify`,
+`sitegen`, `run`), polite crawler, owner profile builder, matching, maps,
+Telegram notify, static site generator + serving, Docker/compose with
+host-mounted `/data`, host cron scripts, toot-based discovery (boosts and
+mentions). The matching algorithm is documented in `docs/matching.md`.
+
+Verified live (2026-12-22): fresh data directory, owner profile refresh
+(50 clean interest terms, mentioned accounts stubbed), and repeated gentle
+pipeline runs at default caps (clean data → profile → pipeline → notify),
+each ending with a **real Telegram notification sent** for the best unsent
+candidate (recorded in `matches/` with `sent: true`). Website serving the
+fresh site on the configured port with all features (hashtag lists, dates
+tables, named map sub-pages, top-10 landing). Instance blacklist active
+(incl. subdomains). Lint, tests, gitleaks and build green.
+
+**Ops gotcha (learned 2026-12-22)**: wiping `./data` via `mv` leaves the
+long-running server container mounted to the moved directory inode — it
+keeps serving the old data. One-shot `docker compose run` containers always
+get fresh mounts, so jobs are unaffected. After a data wipe, recreate the
+server: `docker compose up -d --force-recreate`.
+
+Not yet done: the first host crontab installation, and long-running crawls
+over many days (a full-budget run takes ~7 minutes). Real Telegram sends
+happen only on explicit owner request.

@@ -6,6 +6,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/exiguus/fedimatch/internal/model"
 )
 
 // Hard caps for crawling gentleness (see AGENT.md). Configuration may lower
@@ -18,29 +20,31 @@ const (
 // Default values for all configuration keys. Empty, invalid or negative
 // environment values fall back to these defaults.
 const (
-	defaultPort               = "8080"
-	defaultRateLimitRPS       = 10.0
-	defaultRateLimitBurst     = 20
-	defaultDataDir            = "./data"
-	defaultWebBaseURL         = "http://localhost:8080"
-	defaultCrawlInstances     = HardCapInstancesPerRun
-	defaultCrawlUsers         = HardCapUsersPerInstance
-	defaultCrawlDelay         = 3 * time.Second
-	defaultCrawlJitter        = 2 * time.Second
-	defaultCrawlBetween       = 5 * time.Second
-	defaultCrawlBudget        = 100
-	defaultCrawlRecrawl       = 168 * time.Hour
-	defaultCrawlStatuses      = 5
-	defaultCrawlConnections   = 5
-	defaultCrawlMaxPeers      = 50
-	defaultCrawlTimeout       = 15 * time.Second
-	defaultCrawlUserAgent     = "fedimatch/0.1 (+https://github.com/exiguus/fedimatch)"
-	defaultProfileStatuses    = 40
-	defaultProfileConnections = 80
-	defaultProfileInterests   = 50
-	defaultMatchMinScore      = 0.10
-	defaultMatchTopN          = 20
-	defaultMatchLanguages     = "en,de"
+	defaultPort                = "8080"
+	defaultRateLimitRPS        = 10.0
+	defaultRateLimitBurst      = 20
+	defaultDataDir             = "./data"
+	defaultWebBaseURL          = "http://localhost:8080"
+	defaultCrawlInstances      = HardCapInstancesPerRun
+	defaultCrawlUsers          = HardCapUsersPerInstance
+	defaultCrawlDelay          = 3 * time.Second
+	defaultCrawlJitter         = 2 * time.Second
+	defaultCrawlBetween        = 5 * time.Second
+	defaultCrawlBudget         = 100
+	defaultCrawlRecrawl        = 168 * time.Hour
+	defaultCrawlStatuses       = 5
+	defaultCrawlConnections    = 5
+	defaultCrawlMaxPeers       = 50
+	defaultCrawlTimeout        = 15 * time.Second
+	defaultCrawlUserAgent      = "fedimatch/0.1 (+https://github.com/exiguus/fedimatch)"
+	defaultIgnoreRobotsOwn     = true
+	defaultProfileStatuses     = 40
+	defaultProfileConnections  = 80
+	defaultProfileInterests    = 50
+	defaultMatchMinScore       = 0.10
+	defaultMatchTopN           = 20
+	defaultMatchLanguages      = "en,de"
+	defaultMatchHighlightScore = 0.8
 )
 
 // Config holds the whole application configuration, loaded from the
@@ -52,7 +56,14 @@ type Config struct {
 	Crawl    CrawlConfig
 	Profile  ProfileConfig
 	Match    MatchConfig
+	Text     TextConfig
 	Telegram TelegramConfig
+}
+
+// TextConfig configures tokenization: additional user-provided stopwords
+// that carry no interest signal (merged into the built-in lists).
+type TextConfig struct {
+	ExtraStopwords []string
 }
 
 // WebConfig configures the HTTP server.
@@ -67,20 +78,26 @@ type WebConfig struct {
 // CrawlConfig configures the polite fediverse crawler. All limits are hard
 // capped by HardCapInstancesPerRun / HardCapUsersPerInstance.
 type CrawlConfig struct {
-	MaxInstancesPerRun  int
-	MaxUsersPerInstance int
-	Delay               time.Duration
-	Jitter              time.Duration
-	BetweenInstances    time.Duration
-	RequestBudget       int
-	RecrawlInterval     time.Duration
-	StatusesPerUser     int
-	ConnectionsPerUser  int
-	MaxStoredPeers      int
-	SkipBots            bool
-	FetchConnections    bool
-	Timeout             time.Duration
-	UserAgent           string
+	MaxInstancesPerRun      int
+	MaxUsersPerInstance     int
+	Delay                   time.Duration
+	Jitter                  time.Duration
+	BetweenInstances        time.Duration
+	RequestBudget           int
+	RecrawlInterval         time.Duration
+	StatusesPerUser         int
+	ConnectionsPerUser      int
+	MaxStoredPeers          int
+	SkipBots                bool
+	FetchConnections        bool
+	Timeout                 time.Duration
+	UserAgent               string
+	OwnDomain               string
+	IgnoreRobotsOwnInstance bool
+	// InstanceBlacklist holds domain suffixes that must never be crawled,
+	// profiled or matched. An entry matches the domain itself and all its
+	// subdomains (see Blacklisted).
+	InstanceBlacklist []string
 }
 
 // ProfileConfig configures the owner profile refresh.
@@ -93,9 +110,10 @@ type ProfileConfig struct {
 
 // MatchConfig configures the matching algorithm.
 type MatchConfig struct {
-	Languages []string
-	MinScore  float64
-	TopN      int
+	Languages         []string
+	MinScore          float64
+	TopN              int
+	HighlightMinScore float64
 }
 
 // TelegramConfig holds the Telegram bot credentials (sensitive, .env only).
@@ -115,6 +133,7 @@ func Load() (Config, error) {
 		Crawl:   loadCrawl(),
 		Profile: loadProfile(),
 		Match:   loadMatch(),
+		Text:    TextConfig{ExtraStopwords: getList("TEXT_EXTRA_STOPWORDS", "")},
 		Telegram: TelegramConfig{
 			Token:  os.Getenv("TELEGRAM_TOKEN"),
 			ChatID: os.Getenv("TELEGRAM_CHAT_ID"),
@@ -126,7 +145,19 @@ func Load() (Config, error) {
 
 	proxies, err := LoadTrustedProxies()
 	cfg.Web.TrustedProxies = proxies
+	cfg.Crawl.OwnDomain = ownDomain(cfg.Handle)
 	return cfg, err
+}
+
+// ownDomain extracts the home instance domain from the owner handle. An
+// empty or invalid handle yields an empty domain, which disables the
+// own-instance robots.txt exception.
+func ownDomain(handle string) string {
+	_, domain, err := model.ParseHandle(handle)
+	if err != nil {
+		return ""
+	}
+	return domain
 }
 
 // loadWeb reads the HTTP server configuration.
@@ -143,20 +174,23 @@ func loadWeb() WebConfig {
 // loadCrawl reads the crawler configuration.
 func loadCrawl() CrawlConfig {
 	return CrawlConfig{
-		MaxInstancesPerRun:  getInt("CRAWL_MAX_INSTANCES_PER_RUN", defaultCrawlInstances),
-		MaxUsersPerInstance: getInt("CRAWL_MAX_USERS_PER_INSTANCE", defaultCrawlUsers),
-		Delay:               getSeconds("CRAWL_DELAY_SECONDS", defaultCrawlDelay),
-		Jitter:              getSeconds("CRAWL_JITTER_SECONDS", defaultCrawlJitter),
-		BetweenInstances:    getSeconds("CRAWL_BETWEEN_INSTANCES_SECONDS", defaultCrawlBetween),
-		RequestBudget:       getInt("CRAWL_REQUEST_BUDGET", defaultCrawlBudget),
-		RecrawlInterval:     getHours("CRAWL_RECRAWL_HOURS", defaultCrawlRecrawl),
-		StatusesPerUser:     getInt("CRAWL_STATUSES_PER_USER", defaultCrawlStatuses),
-		ConnectionsPerUser:  getInt("CRAWL_CONNECTIONS_PER_USER", defaultCrawlConnections),
-		MaxStoredPeers:      getInt("CRAWL_MAX_STORED_PEERS", defaultCrawlMaxPeers),
-		SkipBots:            getBool("CRAWL_SKIP_BOTS", true),
-		FetchConnections:    getBool("CRAWL_FETCH_CONNECTIONS", true),
-		Timeout:             getSeconds("CRAWL_TIMEOUT_SECONDS", defaultCrawlTimeout),
-		UserAgent:           getEnv("CRAWL_USER_AGENT", defaultCrawlUserAgent),
+		MaxInstancesPerRun:      getInt("CRAWL_MAX_INSTANCES_PER_RUN", defaultCrawlInstances),
+		MaxUsersPerInstance:     getInt("CRAWL_MAX_USERS_PER_INSTANCE", defaultCrawlUsers),
+		Delay:                   getSeconds("CRAWL_DELAY_SECONDS", defaultCrawlDelay),
+		Jitter:                  getSeconds("CRAWL_JITTER_SECONDS", defaultCrawlJitter),
+		BetweenInstances:        getSeconds("CRAWL_BETWEEN_INSTANCES_SECONDS", defaultCrawlBetween),
+		RequestBudget:           getInt("CRAWL_REQUEST_BUDGET", defaultCrawlBudget),
+		RecrawlInterval:         getHours("CRAWL_RECRAWL_HOURS", defaultCrawlRecrawl),
+		StatusesPerUser:         getInt("CRAWL_STATUSES_PER_USER", defaultCrawlStatuses),
+		ConnectionsPerUser:      getInt("CRAWL_CONNECTIONS_PER_USER", defaultCrawlConnections),
+		MaxStoredPeers:          getInt("CRAWL_MAX_STORED_PEERS", defaultCrawlMaxPeers),
+		SkipBots:                getBool("CRAWL_SKIP_BOTS", true),
+		FetchConnections:        getBool("CRAWL_FETCH_CONNECTIONS", true),
+		Timeout:                 getSeconds("CRAWL_TIMEOUT_SECONDS", defaultCrawlTimeout),
+		UserAgent:               getEnv("CRAWL_USER_AGENT", defaultCrawlUserAgent),
+		OwnDomain:               "",
+		IgnoreRobotsOwnInstance: getBool("CRAWL_IGNORE_ROBOTS_OWN_INSTANCE", defaultIgnoreRobotsOwn),
+		InstanceBlacklist:       getList("CRAWL_INSTANCE_BLACKLIST", ""),
 	}
 }
 
@@ -173,10 +207,33 @@ func loadProfile() ProfileConfig {
 // loadMatch reads the matching configuration.
 func loadMatch() MatchConfig {
 	return MatchConfig{
-		Languages: getList("MATCH_LANGUAGES", defaultMatchLanguages),
-		MinScore:  getFloat("MATCH_MIN_SCORE", defaultMatchMinScore),
-		TopN:      getInt("MATCH_TOP_N", defaultMatchTopN),
+		Languages:         getList("MATCH_LANGUAGES", defaultMatchLanguages),
+		MinScore:          getFloat("MATCH_MIN_SCORE", defaultMatchMinScore),
+		TopN:              getInt("MATCH_TOP_N", defaultMatchTopN),
+		HighlightMinScore: getFloat("MATCH_HIGHLIGHT_SCORE", defaultMatchHighlightScore),
 	}
+}
+
+// Blacklisted reports whether domain matches a blacklist entry, either
+// exactly or as a subdomain: the entry "trolls.example" matches
+// "trolls.example" itself and any "*.trolls.example" host such
+// as "32903.trolls.example". Matching is case-insensitive; an empty
+// blacklist matches nothing.
+func (c CrawlConfig) Blacklisted(domain string) bool {
+	domain = strings.ToLower(strings.TrimSpace(domain))
+	if domain == "" {
+		return false
+	}
+	for _, entry := range c.InstanceBlacklist {
+		entry = strings.ToLower(strings.TrimSpace(entry))
+		if entry == "" {
+			continue
+		}
+		if domain == entry || strings.HasSuffix(domain, "."+entry) {
+			return true
+		}
+	}
+	return false
 }
 
 // getEnv returns the environment value or the fallback when unset or empty.
@@ -214,6 +271,8 @@ func getFloat(key string, fallback float64) float64 {
 }
 
 // getBool returns a boolean environment value or the fallback.
+//
+//nolint:unparam // the fallback parameter is kept for future keys that default to false.
 func getBool(key string, fallback bool) bool {
 	v := os.Getenv(key)
 	if v == "" {

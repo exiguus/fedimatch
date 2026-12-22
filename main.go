@@ -1,9 +1,11 @@
-// Package fedimatch provides the application entrypoint and server startup
-// logic.
+// Package fedimatch provides the HTTP server startup logic. Command
+// dispatch, configuration loading and logging setup live in internal/cli.
 package fedimatch
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
@@ -14,6 +16,7 @@ import (
 	"github.com/exiguus/fedimatch/internal/config"
 	"github.com/exiguus/fedimatch/internal/handler"
 	"github.com/exiguus/fedimatch/internal/ratelimit"
+	"github.com/exiguus/fedimatch/internal/storage"
 )
 
 const (
@@ -24,64 +27,62 @@ const (
 	cleanupInterval   = 5 * time.Minute
 )
 
-// Run starts the HTTP server and registers the application handlers.
-// It is exported so `cmd/fedimatch` can call into the package to produce the
-// executable while allowing the core logic to be imported by other code.
-func Run() {
-	// create logger early so we can log during startup
-	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
-
-	// load configuration from the gitignored .env file; real environment
-	// variables take precedence.
-	envFile := os.Getenv("ENV_FILE")
-	if envFile == "" {
-		envFile = config.DefaultEnvFile
-	}
-	if err := config.LoadDotEnv(envFile); err != nil {
-		logger.Warn("failed to load env file", slog.String("path", envFile), slog.Any("err", err))
-	}
-
-	cfg, err := config.Load()
-	if err != nil {
-		logger.Warn("failed to parse TRUSTED_PROXIES", slog.Any("err", err))
-	}
-
-	mux := http.NewServeMux()
+// Run starts the HTTP server with the given configuration and blocks until
+// an interrupt or SIGTERM arrives (or the server fails), then shuts down
+// gracefully. Configuration loading and logger setup are the caller's job.
+func Run(cfg config.Config, logger *slog.Logger) error {
 	// initialize rate limiter from configuration
 	limiter := ratelimit.NewManager(cfg.Web.RateLimitRPS, cfg.Web.RateLimitBurst)
 	stopCleanup := make(chan struct{})
 	defer close(stopCleanup)
 	go limiter.Cleanup(cleanupInterval, stopCleanup)
 
-	// pass logger to handler for request-level logging
-	handler.Register(mux, limiter, cfg.Web.TrustedProxies, logger)
-
 	srv := &http.Server{
 		Addr:              ":" + cfg.Web.Port,
-		Handler:           mux,
+		Handler:           newMux(cfg, limiter, logger),
 		ReadHeaderTimeout: readHeaderTimeout,
 		ReadTimeout:       readTimeout,
 		WriteTimeout:      writeTimeout,
 	}
 
+	serveErr := make(chan error, 1)
 	go func() {
 		logger.Info("server started", slog.String("addr", srv.Addr))
-		if serr := srv.ListenAndServe(); serr != nil && serr != http.ErrServerClosed {
-			logger.Error("ListenAndServe failed", slog.Any("err", serr))
-			os.Exit(1)
+		if serr := srv.ListenAndServe(); serr != nil && !errors.Is(serr, http.ErrServerClosed) {
+			serveErr <- fmt.Errorf("listen and serve: %w", serr)
+			return
 		}
+		serveErr <- nil
 	}()
 
 	quit := make(chan os.Signal, 1)
 	signal.Notify(quit, os.Interrupt, syscall.SIGTERM)
-	<-quit
+
+	select {
+	case <-quit:
+	case err := <-serveErr:
+		if err != nil {
+			return err
+		}
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 	// call cancel before possible exit to ensure resources are released
 	defer cancel()
 	if derr := srv.Shutdown(ctx); derr != nil {
-		logger.Error("server shutdown failed", slog.Any("err", derr))
-		return
+		return fmt.Errorf("server shutdown: %w", derr)
 	}
 	logger.Info("server exited properly")
+	return nil
+}
+
+// newMux builds the request handler tree: the health and status endpoints
+// plus the generated static website at the root path.
+func newMux(cfg config.Config, limiter *ratelimit.Manager, logger *slog.Logger) *http.ServeMux {
+	mux := http.NewServeMux()
+	// pass logger to handler for request-level logging
+	handler.Register(mux, limiter, cfg.Web.TrustedProxies, logger)
+	// serve the generated static website at the root path
+	handler.RegisterStatic(mux, storage.New(cfg.DataDir).SiteDir())
+	return mux
 }

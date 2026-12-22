@@ -1,0 +1,376 @@
+package sitegen
+
+import (
+	"html/template"
+	"sort"
+	"strings"
+
+	"github.com/exiguus/fedimatch/internal/model"
+	"github.com/exiguus/fedimatch/internal/storage"
+)
+
+// pageBase is embedded in every page data struct: the shared header needs
+// the title, the relative root prefix and the generation timestamp.
+// OGTitle, OGImage and OGURL feed the OpenGraph meta tags that link
+// previews (e.g. Telegram) read; they stay empty except on user profiles.
+type pageBase struct {
+	Title     string
+	Root      string
+	Generated string
+	OGTitle   string
+	OGImage   string
+	OGURL     string
+}
+
+// mapFrontmatter mirrors the frontmatter of the generated map files.
+type mapFrontmatter struct {
+	Type      string `json:"type"      yaml:"type"`
+	Kind      string `json:"kind"      yaml:"kind"`
+	Generated string `json:"generated" yaml:"generated"`
+}
+
+// scoreRow is a user with its match score, used in ranking tables.
+type scoreRow struct {
+	Acct     string
+	Name     string
+	File     string
+	Instance string
+	URL      string
+	Score    float64
+	HasScore bool
+}
+
+// userRow is a user in the list and instance pages.
+type userRow struct {
+	Acct         string
+	Name         string
+	File         string
+	Instance     string
+	InstanceFile string
+	URL          string
+	Score        float64
+	HasScore     bool
+	Highlight    bool
+	Stub         bool
+	Bot          bool
+	Keywords     []string
+	Tags         []tagLink
+}
+
+// connectionRow is one entry of a following/followers list.
+type connectionRow struct {
+	Acct       string
+	File       string
+	URL        string
+	HasProfile bool
+}
+
+// connectionList is a titled list of connections for the user page.
+type connectionList struct {
+	Title string
+	Rows  []connectionRow
+}
+
+// instanceRow is an instance in the list page.
+type instanceRow struct {
+	Domain     string
+	File       string
+	Title      string
+	Software   string
+	UsersFound int
+	Profiles   int
+	Status     string
+	Links      int
+}
+
+// linkRow is a link to another instance in the instance page.
+type linkRow struct {
+	Domain string
+	File   string
+	Via    string
+	Count  int
+	Local  bool
+}
+
+// tagLink is a hashtag with its tag-page URL on the user's instance.
+type tagLink struct {
+	Name string
+	URL  string
+}
+
+// historyRow is a sent match in the matches page.
+type historyRow struct {
+	Date    string
+	Acct    string
+	File    string
+	Score   float64
+	Sent    bool
+	Reasons string
+}
+
+// indexPage is the data of the overview page.
+type indexPage struct {
+	pageBase
+	Owner         *model.Me
+	OwnerBio      template.HTML
+	UserCount     int
+	InstanceCount int
+	MatchCount    int
+	Top           []scoreRow
+}
+
+// userListPage is the data of the users index page.
+type userListPage struct {
+	pageBase
+	Users []userRow
+}
+
+// userPage is the data of a single user profile page.
+type userPage struct {
+	pageBase
+	Name         string
+	User         *model.User
+	InstanceFile string
+	Bio          template.HTML
+	Score        float64
+	HasScore     bool
+	Highlight    bool
+	Following    connectionList
+	Followers    connectionList
+	Tags         []tagLink
+}
+
+// instanceListPage is the data of the instances index page.
+type instanceListPage struct {
+	pageBase
+	Instances []instanceRow
+}
+
+// instancePage is the data of a single instance page.
+type instancePage struct {
+	pageBase
+	Instance    *model.Instance
+	Description template.HTML
+	Links       []linkRow
+	Users       []userRow
+}
+
+// mapPartPage is the data of one per-entity map sub-page, named after the
+// instance domain or user acct.
+type mapPartPage struct {
+	pageBase
+	Name     string
+	HTML     template.HTML
+	PrevFile string
+	PrevName string
+	NextFile string
+	NextName string
+}
+
+// mapsPage is the data of the fediverse maps page.
+type mapsPage struct {
+	pageBase
+	InstanceMap template.HTML
+	UserMap     template.HTML
+}
+
+// matchesPage is the data of the matches page.
+type matchesPage struct {
+	pageBase
+	History []historyRow
+	Top     []scoreRow
+}
+
+// displayName returns the display name of a user, falling back to the acct.
+func displayName(user *model.User) string {
+	if user.DisplayName != "" {
+		return user.DisplayName
+	}
+	return user.Acct
+}
+
+// buildScoreRows builds the ranking rows for all users, sorted by score
+// (highest first, acct as tie-break).
+func buildScoreRows(users []*model.User, scores map[string]float64) []scoreRow {
+	rows := make([]scoreRow, 0, len(users))
+	for _, user := range users {
+		score, found := scores[user.Acct]
+		rows = append(rows, scoreRow{
+			Acct:     user.Acct,
+			Name:     displayName(user),
+			File:     storage.SanitizeName(user.Acct),
+			Instance: user.Instance,
+			URL:      user.URL,
+			Score:    score,
+			HasScore: found,
+		})
+	}
+	sort.Slice(rows, func(first, second int) bool {
+		if rows[first].Score != rows[second].Score {
+			return rows[first].Score > rows[second].Score
+		}
+		return rows[first].Acct < rows[second].Acct
+	})
+	return rows
+}
+
+// topScores returns the highest-scored rows with a score, up to limit.
+func topScores(rows []scoreRow, limit int) []scoreRow {
+	top := make([]scoreRow, 0, limit)
+	for _, row := range rows {
+		if !row.HasScore {
+			continue
+		}
+		if len(top) >= limit {
+			break
+		}
+		top = append(top, row)
+	}
+	return top
+}
+
+// keywordTerms returns the terms of the first limit keywords.
+func keywordTerms(keywords []model.Keyword, limit int) []string {
+	terms := make([]string, 0, len(keywords))
+	for _, keyword := range keywords {
+		if len(terms) >= limit {
+			break
+		}
+		terms = append(terms, keyword.Term)
+	}
+	return terms
+}
+
+// buildUserRows builds the list rows for all users, sorted by acct. Rows
+// with a score of at least highlightMinScore are marked for highlighting.
+func buildUserRows(
+	users []*model.User,
+	scores map[string]float64,
+	highlightMinScore float64,
+) []userRow {
+	rows := make([]userRow, 0, len(users))
+	for _, user := range users {
+		score, found := scores[user.Acct]
+		rows = append(rows, userRow{
+			Acct:         user.Acct,
+			Name:         displayName(user),
+			File:         storage.SanitizeName(user.Acct),
+			Instance:     user.Instance,
+			InstanceFile: storage.SanitizeName(user.Instance),
+			URL:          user.URL,
+			Score:        score,
+			HasScore:     found,
+			Highlight:    found && score >= highlightMinScore,
+			Stub:         user.Stub,
+			Bot:          user.Bot,
+			Keywords:     keywordTerms(user.Keywords, maxListKeywords),
+			Tags:         tagLinks(user.Hashtags, user.Instance, maxListTags),
+		})
+	}
+	sort.Slice(rows, func(first, second int) bool {
+		return rows[first].Acct < rows[second].Acct
+	})
+	return rows
+}
+
+// buildConnections builds a titled connection list; accounts with a local
+// profile link to their generated page, others to their fediverse profile.
+func buildConnections(title string, accts []string, existing map[string]bool) connectionList {
+	rows := make([]connectionRow, 0, len(accts))
+	for _, acct := range accts {
+		rows = append(rows, connectionRow{
+			Acct:       acct,
+			File:       storage.SanitizeName(acct),
+			URL:        model.ProfileURL(acct),
+			HasProfile: existing[acct],
+		})
+	}
+	return connectionList{Title: title, Rows: rows}
+}
+
+// buildInstanceRows builds the list rows for all instances, sorted by domain.
+func buildInstanceRows(instances []*model.Instance) []instanceRow {
+	rows := make([]instanceRow, 0, len(instances))
+	for _, instance := range instances {
+		title := instance.Title
+		if title == "" {
+			title = instance.Domain
+		}
+		rows = append(rows, instanceRow{
+			Domain:     instance.Domain,
+			File:       storage.SanitizeName(instance.Domain),
+			Title:      title,
+			Software:   instance.Software,
+			UsersFound: instance.UsersFound,
+			Profiles:   instance.ProfilesCreated,
+			Status:     instance.CrawlStatus,
+			Links:      len(instance.LinkedInstances),
+		})
+	}
+	sort.Slice(rows, func(first, second int) bool {
+		return rows[first].Domain < rows[second].Domain
+	})
+	return rows
+}
+
+// buildLinkRows builds the linked-instance rows of an instance page.
+func buildLinkRows(instance *model.Instance, existing map[string]bool) []linkRow {
+	rows := make([]linkRow, 0, len(instance.LinkedInstances))
+	for _, link := range instance.LinkedInstances {
+		rows = append(rows, linkRow{
+			Domain: link.Domain,
+			File:   storage.SanitizeName(link.Domain),
+			Via:    link.Via,
+			Count:  link.Count,
+			Local:  existing[link.Domain],
+		})
+	}
+	return rows
+}
+
+// buildHistory builds the sent-match rows, newest first.
+func buildHistory(matches []*model.Match, existing map[string]bool) []historyRow {
+	rows := make([]historyRow, 0, len(matches))
+	for _, match := range matches {
+		file := ""
+		if existing[match.Acct] {
+			file = storage.SanitizeName(match.Acct)
+		}
+		rows = append(rows, historyRow{
+			Date:    match.Date,
+			Acct:    match.Acct,
+			File:    file,
+			Score:   match.Score,
+			Sent:    match.Sent,
+			Reasons: strings.Join(match.Reasons, ", "),
+		})
+	}
+	sort.Slice(rows, func(first, second int) bool {
+		return rows[first].Date > rows[second].Date
+	})
+	return rows
+}
+
+// usersOnInstance returns the users whose home instance is the given domain.
+func usersOnInstance(users []*model.User, domain string) []*model.User {
+	selected := make([]*model.User, 0)
+	for _, user := range users {
+		if user.Instance == domain {
+			selected = append(selected, user)
+		}
+	}
+	return selected
+}
+
+// tagLinks builds the top-N hashtag links for a user profile, each pointing
+// to the tag page on the user's home instance.
+func tagLinks(hashtags []string, instance string, limit int) []tagLink {
+	links := make([]tagLink, 0, len(hashtags))
+	for idx, tag := range hashtags {
+		if idx >= limit {
+			break
+		}
+		links = append(links, tagLink{Name: tag, URL: model.TagURL(instance, tag)})
+	}
+	return links
+}

@@ -1,4 +1,4 @@
-.PHONY: all lint test build docker secrets-scan run
+.PHONY: all lint test build docker secrets-scan run data-dir docker-run docker-run-direct pipeline notify profile
 
 # Default: run lint, tests, secret scan and build
 all: lint test secrets-scan build
@@ -26,15 +26,34 @@ docker-build:
 	# Build a local image for the host platform.
 	docker build -t fedimatch:local .
 
+# Create the host data directory mounted into the container at /data.
+# Run once before the first docker compose up; the directory is owned by
+# your user, which must match the container UID (1000, see Dockerfile).
+data-dir:
+	mkdir -p data
+
 # Run docker-compose for local testing (builds images as needed).
 # Compose reads the gitignored .env automatically (env_file + ${PORT}).
-docker-run:
+docker-run: data-dir
 	docker compose up --build
 
 # Run the image directly with .env injected at runtime (alternative to compose).
 # Adjust the port mapping to the PORT value in .env.
-docker-run-direct: docker-build
-	docker run --rm --env-file .env -p 8082:8082 fedimatch:local
+docker-run-direct: docker-build data-dir
+	docker run --rm --env-file .env -e FEDIMATCH_DATA_DIR=/data \
+		-v "$(CURDIR)/data:/data" -p 8082:8082 fedimatch:local
+
+# One-shot jobs against the compose service (same commands the host cron
+# scripts in scripts/ run). Require the image to be built (make docker-build
+# or docker compose build).
+pipeline:
+	docker compose run --rm --no-deps fedimatch run
+
+notify:
+	docker compose run --rm --no-deps fedimatch notify
+
+profile:
+	docker compose run --rm --no-deps fedimatch profile
 
 # Run the locally-built binary (builds it first if needed)
 run: build

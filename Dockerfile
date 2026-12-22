@@ -26,6 +26,11 @@ COPY --from=builder /fedimatch /usr/local/bin/fedimatch
 # Ensure TLS libs in Go find the CA bundle
 ENV SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
 
+# Storage directory: host-mounted (see docker-compose.yml). All persistent
+# markdown data lives here; the path can be overridden via FEDIMATCH_DATA_DIR.
+ENV FEDIMATCH_DATA_DIR=/data
+RUN mkdir -p /data && chown 1000:1000 /data
+
 # Default runtime environment variables (fallbacks only). Real configuration
 # is injected at runtime from the gitignored .env file:
 #   docker run --env-file .env ...   or   docker compose up (env_file).
@@ -40,6 +45,9 @@ ENV TRUSTED_PROXIES=
 # Run as non-root numeric UID (no passwd file required)
 USER 1000
 ENTRYPOINT ["/usr/local/bin/fedimatch"]
+# Default subcommand: the HTTP server. One-shot jobs override this, e.g.
+#   docker compose run --rm --no-deps fedimatch crawl
+CMD ["serve"]
 
 # Docker healthcheck: probe the internal HTTP health endpoint
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \

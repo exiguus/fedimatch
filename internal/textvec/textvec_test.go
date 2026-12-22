@@ -1,0 +1,186 @@
+package textvec_test
+
+import (
+	"slices"
+	"testing"
+
+	"github.com/exiguus/fedimatch/internal/model"
+	"github.com/exiguus/fedimatch/internal/textvec"
+)
+
+const (
+	testWeightHigh = 2.0
+	testWeightLow  = 1.0
+	testTopN       = 2
+)
+
+func TestTokensRemoveStopwords(t *testing.T) {
+	t.Parallel()
+	builder := textvec.NewBuilder()
+	tokens := builder.Tokens("The Go programming language and the Rust language")
+	for _, unwanted := range []string{"the", "and"} {
+		for _, token := range tokens {
+			if token == unwanted {
+				t.Errorf("stopword %q was not removed from %v", unwanted, tokens)
+			}
+		}
+	}
+	if len(tokens) == 0 {
+		t.Fatalf("expected tokens, got none")
+	}
+}
+
+func TestAddTagSplitsCamelCase(t *testing.T) {
+	t.Parallel()
+	builder := textvec.NewBuilder()
+	vec := textvec.Vector{}
+	builder.AddTag(vec, "OpenSource", testWeightHigh)
+	if vec["open"] != testWeightHigh || vec["source"] != testWeightHigh {
+		t.Errorf("expected open/source terms, got %v", vec)
+	}
+	if _, ok := vec["opensource"]; ok {
+		t.Errorf("did not expect unsplit term, got %v", vec)
+	}
+}
+
+func TestNormalizeAndCosine(t *testing.T) {
+	t.Parallel()
+	builder := textvec.NewBuilder()
+	vecA := textvec.Vector{}
+	builder.AddText(vecA, "rust rust linux", testWeightHigh)
+	textvec.Normalize(vecA)
+	if vecA["rust"] != 1.0 {
+		t.Errorf("expected max weight 1 after normalize, got %v", vecA["rust"])
+	}
+
+	identical := textvec.Cosine(vecA, vecA)
+	if identical < 0.99 {
+		t.Errorf("expected cosine ~1 for identical vectors, got %v", identical)
+	}
+
+	disjoint := textvec.Vector{"kubernetes": testWeightLow}
+	if got := textvec.Cosine(vecA, disjoint); got != 0 {
+		t.Errorf("expected cosine 0 for disjoint vectors, got %v", got)
+	}
+
+	overlap := textvec.Vector{"rust": testWeightLow, "kubernetes": testWeightLow}
+	if got := textvec.Cosine(vecA, overlap); got <= 0 || got >= 1 {
+		t.Errorf("expected partial cosine in (0,1), got %v", got)
+	}
+
+	if got := textvec.Cosine(textvec.Vector{}, vecA); got != 0 {
+		t.Errorf("expected cosine 0 for empty vector, got %v", got)
+	}
+}
+
+func TestTop(t *testing.T) {
+	t.Parallel()
+	vec := textvec.Vector{"go": 0.9, "rust": 0.5, "linux": 0.7}
+	top := textvec.Top(vec, testTopN)
+	if len(top) != testTopN {
+		t.Fatalf("expected %d keywords, got %d", testTopN, len(top))
+	}
+	if top[0].Term != "go" || top[1].Term != "linux" {
+		t.Errorf("unexpected order: %v", top)
+	}
+
+	all := textvec.Top(vec, 99)
+	if len(all) != 3 {
+		t.Errorf("expected all 3 keywords, got %d", len(all))
+	}
+}
+
+func TestVectorOfRoundTrip(t *testing.T) {
+	t.Parallel()
+	keywords := []model.Keyword{
+		{Term: "go", Weight: 0.8},
+		{Term: "rust", Weight: 0.4},
+	}
+	vec := textvec.VectorOf(keywords)
+	if vec["go"] != 0.8 || vec["rust"] != 0.4 {
+		t.Errorf("unexpected vector: %v", vec)
+	}
+}
+
+func TestStripHTML(t *testing.T) {
+	t.Parallel()
+	input := `<p>Hi &amp; welcome<br/>to <a href="https://example.com">my page</a></p>`
+	want := "Hi & welcome to my page"
+	if got := textvec.StripHTML(input); got != want {
+		t.Errorf("StripHTML: expected %q, got %q", want, got)
+	}
+}
+
+func TestTokensRemoveURLAndNumericNoise(t *testing.T) {
+	t.Parallel()
+	builder := textvec.NewBuilder()
+	tokens := builder.Tokens("Check https://social.example/@someone and www.example.com please")
+	for _, noise := range []string{"https", "http", "www", "social", "example", "someone", "com"} {
+		if slices.Contains(tokens, noise) {
+			t.Errorf("expected URL token %q removed, got %v", noise, tokens)
+		}
+	}
+	if !slices.Contains(tokens, "check") || !slices.Contains(tokens, "please") {
+		t.Errorf("expected real words kept, got %v", tokens)
+	}
+
+	numeric := builder.Tokens("version 10 released in 2026")
+	if slices.Contains(numeric, "10") || slices.Contains(numeric, "2026") {
+		t.Errorf("expected numeric tokens removed, got %v", numeric)
+	}
+	if !slices.Contains(numeric, "version") || !slices.Contains(numeric, "released") {
+		t.Errorf("expected real words kept, got %v", numeric)
+	}
+
+	bare := builder.Tokens("visit example.com today")
+	for _, noise := range []string{"example", "com"} {
+		if slices.Contains(bare, noise) {
+			t.Errorf("expected bare domain token %q removed, got %v", noise, bare)
+		}
+	}
+	if !slices.Contains(bare, "visit") || !slices.Contains(bare, "today") {
+		t.Errorf("expected real words kept, got %v", bare)
+	}
+
+	handle := builder.Tokens("hey @someone@social.example how are you")
+	for _, noise := range []string{"someone", "social", "example"} {
+		if slices.Contains(handle, noise) {
+			t.Errorf("expected handle token %q removed, got %v", noise, handle)
+		}
+	}
+}
+
+// TestTokensDropVerbs verifies that verbs are dropped while nouns and names
+// are kept (Sachwörter statt Tunwörter).
+func TestTokensDropVerbs(t *testing.T) {
+	t.Parallel()
+	builder := textvec.NewBuilder()
+	tokens := builder.Tokens("I like dogs and go running with yacy")
+	for _, verb := range []string{"like", "go", "running"} {
+		if slices.Contains(tokens, verb) {
+			t.Errorf("expected verb %q removed, got %v", verb, tokens)
+		}
+	}
+	for _, noun := range []string{"dogs", "yacy"} {
+		if !slices.Contains(tokens, noun) {
+			t.Errorf("expected noun %q kept, got %v", noun, tokens)
+		}
+	}
+}
+
+func TestNewBuilderWithExtraStopwords(t *testing.T) {
+	t.Parallel()
+	builder := textvec.NewBuilderWithExtra([]string{"yacy", "searxng"})
+	tokens := builder.Tokens("yacy searxng rust linux")
+	if slices.Contains(tokens, "yacy") || slices.Contains(tokens, "searxng") {
+		t.Errorf("expected extra stopwords removed, got %v", tokens)
+	}
+	if !slices.Contains(tokens, "rust") || !slices.Contains(tokens, "linux") {
+		t.Errorf("expected real words kept, got %v", tokens)
+	}
+	// the default builder keeps those words.
+	defaultTokens := textvec.NewBuilder().Tokens("yacy rust")
+	if !slices.Contains(defaultTokens, "yacy") {
+		t.Errorf("expected default builder to keep yacy, got %v", defaultTokens)
+	}
+}

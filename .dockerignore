@@ -4,3 +4,4 @@
 .telegram-credentials
 bin/
 data/
+data.backup-*/

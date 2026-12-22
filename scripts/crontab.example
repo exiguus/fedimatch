@@ -1,0 +1,15 @@
+# fedimatch host crontab — install with: crontab -e
+#
+# Replace the paths below with the absolute path of this repository's
+# scripts directory. All jobs run one-shot containers via docker compose;
+# the long-running website is started separately with: docker compose up -d
+# Create the host data directory once with: make data-dir
+
+# Daily pipeline (crawl -> maps -> match -> sitegen), 11:30.
+30 11 * * * /opt/fedimatch/scripts/daily-pipeline.sh >> /tmp/fedimatch-pipeline.log 2>&1
+
+# Daily match notification via Telegram, 12:00 noon.
+0 12 * * * /opt/fedimatch/scripts/daily-notify.sh >> /tmp/fedimatch-notify.log 2>&1
+
+# Weekly owner profile refresh, Sundays 03:00.
+0 3 * * 0 /opt/fedimatch/scripts/weekly-profile.sh >> /tmp/fedimatch-profile.log 2>&1
