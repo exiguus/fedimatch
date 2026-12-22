@@ -298,3 +298,118 @@ func TestSaveAvatarRoundTrip(t *testing.T) {
 		t.Errorf("unexpected avatar content: %q", data)
 	}
 }
+
+func TestPruneExpiredStubs(t *testing.T) {
+	t.Parallel()
+	store := storage.NewWithClock(t.TempDir(), fixedClock())
+	now := fixedClock()()
+	const ttl = 30 * 24 * time.Hour
+
+	// Old user stub: deleted. Fresh stub, old crawled user and a stub with an
+	// unparseable first-seen date: kept.
+	oldStub := fullUser("old@example.com")
+	oldStub.Stub = true
+	oldStub.FirstSeen = "2025-12-01T00:00:00Z"
+	freshStub := fullUser("fresh@example.com")
+	freshStub.Stub = true
+	freshStub.FirstSeen = "2026-02-01T00:00:00Z"
+	oldCrawled := fullUser("crawled@example.com")
+	oldCrawled.FirstSeen = "2025-12-01T00:00:00Z"
+	brokenStub := fullUser("broken@example.com")
+	brokenStub.Stub = true
+	brokenStub.FirstSeen = "not-a-date"
+	for _, user := range []model.User{oldStub, freshStub, oldCrawled, brokenStub} {
+		u := user
+		if err := store.SaveUser(&u, "# stub\n"); err != nil {
+			t.Fatalf("SaveUser failed: %v", err)
+		}
+	}
+
+	// Old discovered instance stub: deleted. Old crawled instance: kept.
+	oldInst := &model.Instance{
+		Type:             model.TypeInstance,
+		Domain:           "old.example",
+		URL:              "https://old.example",
+		Software:         "",
+		Version:          "",
+		Title:            "",
+		Description:      "",
+		UsersFound:       0,
+		ProfilesCreated:  0,
+		PeersCount:       0,
+		LinkedInstances:  nil,
+		FirstSeen:        "2025-12-01T00:00:00Z",
+		LastCrawled:      "",
+		CrawlStatus:      model.StatusDiscovered,
+		RobotsAllowed:    false,
+		DirectoryEnabled: false,
+		Notes:            "",
+	}
+	okInst := &model.Instance{
+		Type:             model.TypeInstance,
+		Domain:           "ok.example",
+		URL:              "https://ok.example",
+		Software:         "",
+		Version:          "",
+		Title:            "",
+		Description:      "",
+		UsersFound:       0,
+		ProfilesCreated:  0,
+		PeersCount:       0,
+		LinkedInstances:  nil,
+		FirstSeen:        "2025-12-01T00:00:00Z",
+		LastCrawled:      "2026-02-01T00:00:00Z",
+		CrawlStatus:      model.StatusOK,
+		RobotsAllowed:    true,
+		DirectoryEnabled: true,
+		Notes:            "",
+	}
+	for _, inst := range []*model.Instance{oldInst, okInst} {
+		if err := store.SaveInstance(inst, "# inst\n"); err != nil {
+			t.Fatalf("SaveInstance failed: %v", err)
+		}
+	}
+
+	prunedUsers, prunedInstances, err := store.PruneExpiredStubs(now, ttl)
+	if err != nil {
+		t.Fatalf("PruneExpiredStubs failed: %v", err)
+	}
+	if prunedUsers != 1 || prunedInstances != 1 {
+		t.Errorf("expected 1 user and 1 instance pruned, got %d/%d", prunedUsers, prunedInstances)
+	}
+	if user, _, lerr := store.LoadUser("old@example.com"); lerr != nil || user != nil {
+		t.Errorf("expected old stub deleted, got user=%v err=%v", user, lerr)
+	}
+	for _, acct := range []string{"fresh@example.com", "crawled@example.com", "broken@example.com"} {
+		if user, _, lerr := store.LoadUser(acct); lerr != nil || user == nil {
+			t.Errorf("expected %s kept, got user=%v err=%v", acct, user, lerr)
+		}
+	}
+	if inst, _, lerr := store.LoadInstance("old.example"); lerr != nil || inst != nil {
+		t.Errorf("expected old instance stub deleted, got inst=%v err=%v", inst, lerr)
+	}
+	if inst, _, lerr := store.LoadInstance("ok.example"); lerr != nil || inst == nil {
+		t.Errorf("expected crawled instance kept, got inst=%v err=%v", inst, lerr)
+	}
+}
+
+func TestPruneExpiredStubsDisabled(t *testing.T) {
+	t.Parallel()
+	store := storage.NewWithClock(t.TempDir(), fixedClock())
+	stub := fullUser("old@example.com")
+	stub.Stub = true
+	stub.FirstSeen = "2025-12-01T00:00:00Z"
+	if err := store.SaveUser(&stub, "# stub\n"); err != nil {
+		t.Fatalf("SaveUser failed: %v", err)
+	}
+	prunedUsers, prunedInstances, err := store.PruneExpiredStubs(fixedClock()(), 0)
+	if err != nil {
+		t.Fatalf("PruneExpiredStubs failed: %v", err)
+	}
+	if prunedUsers != 0 || prunedInstances != 0 {
+		t.Errorf("expected no pruning with ttl=0, got %d/%d", prunedUsers, prunedInstances)
+	}
+	if user, _, lerr := store.LoadUser("old@example.com"); lerr != nil || user == nil {
+		t.Errorf("expected stub kept with ttl=0, got user=%v err=%v", user, lerr)
+	}
+}

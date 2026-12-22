@@ -322,6 +322,11 @@ invalid or negative values fall back to the defaults in `internal/config`.
   see the layout above.
 - Writes must be idempotent/merging: re-crawling updates existing files
   instead of duplicating them.
+- **Stub expiry** (`CRAWL_STUB_TTL_DAYS`, default 30 days; `0` disables): at
+  the start of every crawl run, never-crawled stubs older than the TTL are
+  deleted — user profiles with `stub: true` and instances with
+  `crawl_status: discovered`. Crawled profiles are never pruned; stubs with
+  a missing or unparseable `first_seen` are kept.
 - The static website (`site/`) is a pure function of the markdown files:
   regenerate it after data changes (`sitegen` or the `run` pipeline); it
   rebuilds from scratch so stale pages disappear.

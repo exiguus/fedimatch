@@ -458,6 +458,57 @@ func (s *Store) EnsureInstanceStub(domain, via string) (*model.Instance, bool, e
 	return stub, true, nil
 }
 
+// PruneExpiredStubs deletes never-crawled stub profiles older than ttl:
+// user stubs (Stub set) and instance stubs (crawl status "discovered") whose
+// first-seen timestamp lies ttl or more in the past. Crawled profiles are
+// never touched, and stubs with a missing or unparseable first-seen date are
+// kept. A ttl <= 0 disables pruning. It returns the number of deleted user
+// and instance profiles.
+func (s *Store) PruneExpiredStubs(now time.Time, ttl time.Duration) (int, int, error) {
+	if ttl <= 0 {
+		return 0, 0, nil
+	}
+	users, err := s.ListUsers()
+	if err != nil {
+		return 0, 0, fmt.Errorf("list users: %w", err)
+	}
+	prunedUsers := 0
+	for _, user := range users {
+		if !user.Stub || !stubExpired(user.FirstSeen, now, ttl) {
+			continue
+		}
+		if rerr := os.Remove(s.UserPath(user.Acct)); rerr != nil {
+			return prunedUsers, 0, fmt.Errorf("remove user stub %s: %w", user.Acct, rerr)
+		}
+		prunedUsers++
+	}
+	instances, err := s.ListInstances()
+	if err != nil {
+		return prunedUsers, 0, fmt.Errorf("list instances: %w", err)
+	}
+	prunedInstances := 0
+	for _, inst := range instances {
+		if inst.CrawlStatus != model.StatusDiscovered || !stubExpired(inst.FirstSeen, now, ttl) {
+			continue
+		}
+		if rerr := os.Remove(s.InstancePath(inst.Domain)); rerr != nil {
+			return prunedUsers, prunedInstances, fmt.Errorf("remove instance stub %s: %w", inst.Domain, rerr)
+		}
+		prunedInstances++
+	}
+	return prunedUsers, prunedInstances, nil
+}
+
+// stubExpired reports whether the RFC3339 first-seen timestamp lies ttl or
+// more before now. Missing or unparseable timestamps are kept (false).
+func stubExpired(firstSeen string, now time.Time, ttl time.Duration) bool {
+	seen, err := time.Parse(time.RFC3339, firstSeen)
+	if err != nil {
+		return false
+	}
+	return now.Sub(seen) >= ttl
+}
+
 // ListMatchHistory loads all sent-match records from the matches directory
 // (the latest.md candidates file is skipped).
 func (s *Store) ListMatchHistory() ([]*model.Match, error) {

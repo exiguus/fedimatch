@@ -44,6 +44,7 @@ func testConfig(dataDir string) config.Config {
 			IgnoreRobotsOwnInstance: false,
 			InstanceBlacklist:       nil,
 			MaxDeniedPerHost:        0,
+			StubTTL:                 0,
 		},
 		Profile: config.ProfileConfig{
 			StatusesLimit:    1,

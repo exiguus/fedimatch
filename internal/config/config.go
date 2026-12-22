@@ -37,6 +37,7 @@ const (
 	defaultCrawlRecrawl        = 168 * time.Hour
 	defaultCrawlCacheTTL       = 672 * time.Hour // 4 weeks
 	defaultCrawlMaxDenied      = 3
+	defaultCrawlStubTTL        = 30 * 24 * time.Hour // 30 days
 	defaultCrawlStatuses       = 5
 	defaultCrawlConnections    = 5
 	defaultCrawlMaxPeers       = 50
@@ -95,7 +96,11 @@ type CrawlConfig struct {
 	CacheTTL            time.Duration
 	// MaxDeniedPerHost skips a host for the rest of the run after this many
 	// HTTP 401/403 responses (access denied). Values <= 0 disable the check.
-	MaxDeniedPerHost        int
+	MaxDeniedPerHost int
+	// StubTTL is the age after which never-crawled stub profiles (users and
+	// instances) are deleted at the start of a crawl run. Zero disables
+	// pruning.
+	StubTTL                 time.Duration
 	StatusesPerUser         int
 	ConnectionsPerUser      int
 	MaxStoredPeers          int
@@ -214,6 +219,7 @@ func loadCrawl() CrawlConfig {
 		RecrawlInterval:         getHours("CRAWL_RECRAWL_HOURS", defaultCrawlRecrawl),
 		CacheTTL:                getHours("CRAWL_CACHE_TTL_HOURS", defaultCrawlCacheTTL),
 		MaxDeniedPerHost:        getInt("CRAWL_MAX_DENIED_PER_HOST", defaultCrawlMaxDenied),
+		StubTTL:                 getDays("CRAWL_STUB_TTL_DAYS", defaultCrawlStubTTL),
 		StatusesPerUser:         getInt("CRAWL_STATUSES_PER_USER", defaultCrawlStatuses),
 		ConnectionsPerUser:      getInt("CRAWL_CONNECTIONS_PER_USER", defaultCrawlConnections),
 		MaxStoredPeers:          getInt("CRAWL_MAX_STORED_PEERS", defaultCrawlMaxPeers),
@@ -342,6 +348,22 @@ func getHours(key string, fallback time.Duration) time.Duration {
 		return fallback
 	}
 	return time.Duration(parsed * float64(time.Hour))
+}
+
+// hoursPerDay is the number of hours in a day, used by getDays.
+const hoursPerDay = 24
+
+// getDays parses a duration given in days (fractional values allowed).
+func getDays(key string, fallback time.Duration) time.Duration {
+	v := os.Getenv(key)
+	if v == "" {
+		return fallback
+	}
+	parsed, err := strconv.ParseFloat(v, 64)
+	if err != nil || parsed < 0 {
+		return fallback
+	}
+	return time.Duration(parsed * float64(hoursPerDay*time.Hour))
 }
 
 // getList parses a comma-separated list environment value or the fallback.

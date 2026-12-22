@@ -47,6 +47,11 @@ matches/<date>_<acct>.md  sent-match history
 site/                     generated static website
 ```
 
+Never-crawled stubs (user profiles and instance profiles) older than
+`CRAWL_STUB_TTL_DAYS` (default 30 days, `0` disables) are deleted at the
+start of each crawl run, keeping the queue, matching and site proportional
+to active data.
+
 ## Matching algorithm
 
 Interest terms are tokenized with strict hygiene: **URLs and handles are

@@ -34,6 +34,7 @@ func testCrawlConfig() config.CrawlConfig {
 		RecrawlInterval:         168 * time.Hour,
 		CacheTTL:                0,
 		MaxDeniedPerHost:        3,
+		StubTTL:                 0,
 		StatusesPerUser:         5,
 		ConnectionsPerUser:      5,
 		MaxStoredPeers:          50,

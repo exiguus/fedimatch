@@ -314,6 +314,13 @@ change. In short:
   client already warned once per host). Per-run, in-memory only. `crawlInstance`
   was refactored (robots section extracted into `checkRobots`, skip logic
   into `skipInstance`) to stay within the gocognit limit.
+- **Stub expiry (step 1 of the optimization list)**: never-crawled stubs
+  accumulate ~250-320 per run and every run re-reads all files. New
+  `CRAWL_STUB_TTL_DAYS` (default 30, `0` disables) prunes user stubs
+  (`stub: true`) and instance stubs (`crawl_status: discovered`) older than
+  the TTL at the start of each crawl run, before the queue is built.
+  `storage.PruneExpiredStubs` deletes conservatively: crawled profiles are
+  never touched and stubs with a missing/unparseable `first_seen` are kept.
 
 ## 8. Status
 

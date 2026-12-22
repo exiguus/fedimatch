@@ -654,3 +654,47 @@ func TestCrawlDeniedHostSkipped(t *testing.T) {
 		t.Errorf("expected denied note, got %q", inst.Notes)
 	}
 }
+
+func TestCrawlPrunesExpiredStubs(t *testing.T) {
+	t.Parallel()
+	server := fakeMastodon(t, "")
+	domain := strings.TrimPrefix(server.URL, "http://")
+	store := setupCrawlStore(t, domain)
+
+	// An expired user stub and an expired instance stub must be deleted
+	// before the queue is built; the crawled instance stays.
+	userStub, _, err := store.EnsureUserStub("old@example.com", model.ViaStatus)
+	if err != nil {
+		t.Fatalf("EnsureUserStub failed: %v", err)
+	}
+	userStub.FirstSeen = "2025-12-01T00:00:00Z"
+	if serr := store.SaveUser(userStub, "# old\n"); serr != nil {
+		t.Fatalf("SaveUser failed: %v", serr)
+	}
+	instStub, _, err := store.EnsureInstanceStub("old.example", model.ViaPeers)
+	if err != nil {
+		t.Fatalf("EnsureInstanceStub failed: %v", err)
+	}
+	instStub.FirstSeen = "2025-12-01T00:00:00Z"
+	if serr := store.SaveInstance(instStub, "# old\n"); serr != nil {
+		t.Fatalf("SaveInstance failed: %v", serr)
+	}
+
+	cfg := testFullConfig()
+	cfg.Crawl.StubTTL = 30 * 24 * time.Hour
+	client := crawler.NewClientWithScheme(cfg.Crawl, testLogger(), "http")
+	runner := crawler.NewRunnerWithClient(cfg, store, testLogger(), client, fixedNow)
+	if _, rerr := runner.Run(context.Background()); rerr != nil {
+		t.Fatalf("Run failed: %v", rerr)
+	}
+
+	if user, _, lerr := store.LoadUser("old@example.com"); lerr != nil || user != nil {
+		t.Errorf("expected expired user stub pruned, got user=%v err=%v", user, lerr)
+	}
+	if inst, _, lerr := store.LoadInstance("old.example"); lerr != nil || inst != nil {
+		t.Errorf("expected expired instance stub pruned, got inst=%v err=%v", inst, lerr)
+	}
+	if inst, _, lerr := store.LoadInstance(domain); lerr != nil || inst == nil {
+		t.Errorf("expected crawled instance kept, got inst=%v err=%v", inst, lerr)
+	}
+}

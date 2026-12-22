@@ -103,6 +103,14 @@ func (r *Runner) Run(ctx context.Context) (Report, error) {
 		StubsCreated:     0,
 		Notes:            nil,
 	}
+	prunedUsers, prunedInstances, perr := r.store.PruneExpiredStubs(r.now(), r.cfg.Crawl.StubTTL)
+	if perr != nil {
+		return report, fmt.Errorf("prune expired stubs: %w", perr)
+	}
+	if prunedUsers > 0 || prunedInstances > 0 {
+		r.logger.InfoContext(ctx, "pruned expired stubs",
+			slog.Int("users", prunedUsers), slog.Int("instances", prunedInstances))
+	}
 	queue, err := r.buildQueue()
 	if err != nil {
 		return report, fmt.Errorf("build crawl queue: %w", err)
