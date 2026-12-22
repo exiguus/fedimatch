@@ -47,7 +47,10 @@ All core packages are implemented, tested and lint-clean:
   HTML via `rel="tag"`/`hashtag` classes and all common tag URL styles
   (snac `?t=`, Mastodon `/tags/`, WordPress `/tag/`), and h-card (`p-note`)
   / e-content markup is unwrapped when present — all on API-returned
-  fragments, so no extra requests; microdata is not parsed.
+  fragments, so no extra requests; microdata is not parsed. Tree recursion
+  is depth-capped (`maxHTMLDepth` 256, deliberately below the x/net/html
+  parser's own 512-node open-stack limit): over-deep markup is skipped
+  instead of exhausting the goroutine stack.
 - **`internal/profile`**: owner profile builder — lookup, statuses,
   following/followers, four interest vectors (2x2 model: words/hashtags x
   profile/content; profile words: own bio 5.0 > profile fields 2.0 > display

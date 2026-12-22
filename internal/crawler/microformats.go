@@ -22,6 +22,19 @@ import (
 // call to avoid package-level state.
 const tagURLPatternSource = `(?:[?&]t=|/tags?/)([A-Za-z0-9_.-]+)`
 
+// maxHTMLDepth bounds HTML tree recursion in this package. Fediverse
+// fragments are shallow (a handful of nested elements); extremely deeply
+// nested markup from a malicious instance must not exhaust the goroutine
+// stack, and walk, textContent and html.Render (via innerHTML) all recurse
+// per level. Subtrees beyond this depth are skipped.
+//
+// The limit sits below the parser's own bound: x/net/html refuses open
+// element stacks beyond 512 nodes (parse error, handled gracefully by
+// parseFragment callers), so parsed trees never exceed ~515 levels. Keeping
+// our own lower cap means no recursion here exceeds maxHTMLDepth frames even
+// if the parser's bound ever changes.
+const maxHTMLDepth = 256
+
 // parseFragment parses an HTML fragment into a document node.
 func parseFragment(rawHTML string) (*html.Node, error) {
 	doc, err := html.Parse(strings.NewReader(rawHTML))
@@ -31,13 +44,23 @@ func parseFragment(rawHTML string) (*html.Node, error) {
 	return doc, nil
 }
 
-// walk visits every element node depth-first.
+// walk visits every element node depth-first, skipping subtrees deeper than
+// maxHTMLDepth.
 func walk(node *html.Node, visit func(*html.Node)) {
+	walkDepth(node, visit, 0)
+}
+
+// walkDepth is walk with an explicit depth; recursion stops beyond
+// maxHTMLDepth so deeply nested markup cannot exhaust the goroutine stack.
+func walkDepth(node *html.Node, visit func(*html.Node), depth int) {
+	if depth > maxHTMLDepth {
+		return
+	}
 	if node.Type == html.ElementNode {
 		visit(node)
 	}
 	for child := node.FirstChild; child != nil; child = child.NextSibling {
-		walk(child, visit)
+		walkDepth(child, visit, depth+1)
 	}
 }
 
@@ -62,8 +85,13 @@ func hasAttrWord(node *html.Node, key, word string) bool {
 	return false
 }
 
-// innerHTML renders the children of an element node back to HTML.
+// innerHTML renders the children of an element node back to HTML. Subtrees
+// deeper than maxHTMLDepth render as "": html.Render recurses per level and
+// must never be pointed at unbounded markup.
 func innerHTML(node *html.Node) string {
+	if subtreeDepth(node) > maxHTMLDepth {
+		return ""
+	}
 	var buf strings.Builder
 	for child := node.FirstChild; child != nil; child = child.NextSibling {
 		_ = html.Render(&buf, child)
@@ -71,20 +99,47 @@ func innerHTML(node *html.Node) string {
 	return buf.String()
 }
 
+// subtreeDepth returns the maximum nesting depth below node, computed
+// iteratively (explicit stack) so that measuring deeply nested markup cannot
+// itself exhaust the goroutine stack.
+func subtreeDepth(node *html.Node) int {
+	type frame struct {
+		node  *html.Node
+		depth int
+	}
+	deepest := 0
+	stack := []frame{{node: node, depth: 0}}
+	for len(stack) > 0 {
+		current := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		if current.depth > deepest {
+			deepest = current.depth
+		}
+		for child := current.node.FirstChild; child != nil; child = child.NextSibling {
+			stack = append(stack, frame{node: child, depth: current.depth + 1})
+		}
+	}
+	return deepest
+}
+
 // textContent returns the concatenated text of an element and its
-// descendants (entities already decoded by the parser).
+// descendants (entities already decoded by the parser), skipping subtrees
+// deeper than maxHTMLDepth.
 func textContent(node *html.Node) string {
 	var buf strings.Builder
-	var collect func(*html.Node)
-	collect = func(current *html.Node) {
+	var collect func(*html.Node, int)
+	collect = func(current *html.Node, depth int) {
+		if depth > maxHTMLDepth {
+			return
+		}
 		if current.Type == html.TextNode {
 			buf.WriteString(current.Data)
 		}
 		for child := current.FirstChild; child != nil; child = child.NextSibling {
-			collect(child)
+			collect(child, depth+1)
 		}
 	}
-	collect(node)
+	collect(node, 0)
 	return buf.String()
 }
 

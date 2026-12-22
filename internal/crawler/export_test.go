@@ -57,3 +57,8 @@ func RateLimitCooldownForTest(now time.Time, retryAfter string) time.Time {
 func MaxCrawlDelayForTest() time.Duration {
 	return maxCrawlDelaySeconds * time.Second
 }
+
+// MaxHTMLDepthForTest exposes the HTML depth limit for external tests.
+func MaxHTMLDepthForTest() int {
+	return maxHTMLDepth
+}

@@ -426,6 +426,23 @@ change. In short:
   byte-for-byte against `internal/sitegen/testdata/golden/` (17 files),
   regenerable via `GOLDEN_UPDATE=1`; verified it fails on intentional drift
   and passes after restore.
+- **Robustness limits (step 8 follow-up)**: the two residual risks flagged
+  after step 8 are now bounded. (1) robots.txt `Crawl-delay` values are
+  clamped to `maxCrawlDelaySeconds` (24h) in `addCrawlDelay` — huge values
+  (9999999999, 1e19, +Inf) previously overflowed the float→time.Duration
+  conversion into negative durations (masked by max-from-zero aggregation;
+  supersedes the "left unchanged" note above), while NaN, non-positive and
+  unparseable values are ignored. (2) HTML tree recursion in
+  `microformats.go` is capped at `maxHTMLDepth` (256): `walk` and
+  `textContent` stop descending beyond the cap, and `innerHTML` refuses
+  subtrees deeper than it (measured iteratively via `subtreeDepth`, since
+  `html.Render` recurses per level too). The cap sits deliberately below
+  x/net/html's own 512-node open-stack parse limit so it stays live and
+  testable through the public API; `TestExcessiveNestingParseError`
+  documents the parser bound and doubles as a canary for x/net upgrades.
+  Over-deep markup degrades gracefully: tags beyond the cap are not
+  extracted, an over-deep profile note passes the fragment through
+  unchanged, an over-deep e-content renders as an empty segment.
 
 ## 8. Status
 

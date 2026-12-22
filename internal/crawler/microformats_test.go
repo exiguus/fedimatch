@@ -139,3 +139,68 @@ func TestStatusContentPassthrough(t *testing.T) {
 		t.Errorf("expected unchanged fragment without e-content, got %q", got)
 	}
 }
+
+// deepNesting returns open and close tag strings nesting depth levels deep.
+func deepNesting(depth int) (string, string) {
+	return strings.Repeat("<div>", depth), strings.Repeat("</div>", depth)
+}
+
+func TestExtractTagsDepthLimit(t *testing.T) {
+	t.Parallel()
+	// A hashtag link nested beyond maxHTMLDepth is never visited. The nesting
+	// stays below the parser's own 512-node open-stack cap, so it is our depth
+	// limit (not a parse error) that keeps the tag out.
+	openTags, closeTags := deepNesting(crawler.MaxHTMLDepthForTest() + 10)
+	deep := openTags + `<a rel="tag" href="/tags/deep">#deep</a>` + closeTags
+	if got := crawler.ExtractTags(deep); len(got) != 0 {
+		t.Errorf("expected no tags beyond the depth limit, got %v", got)
+	}
+	// Shallow markup keeps working.
+	shallow := `<div><a rel="tag" href="/tags/shallow">#shallow</a></div>`
+	got := crawler.ExtractTags(shallow)
+	if len(got) != 1 || got[0] != "shallow" {
+		t.Errorf("expected [shallow], got %v", got)
+	}
+}
+
+func TestProfileNoteDepthLimit(t *testing.T) {
+	t.Parallel()
+	// A p-note whose subtree exceeds maxHTMLDepth renders empty, so the
+	// fragment passes through unchanged instead of exhausting the stack.
+	openTags, closeTags := deepNesting(crawler.MaxHTMLDepthForTest() + 10)
+	deep := `<div class="h-card"><p class="p-note">` + openTags + `bio` + closeTags + `</p></div>`
+	if got := crawler.ProfileNote(deep); got != deep {
+		t.Errorf("expected passthrough for over-deep p-note, got %q", got)
+	}
+}
+
+func TestStatusContentDepthLimit(t *testing.T) {
+	t.Parallel()
+	// An e-content whose subtree exceeds maxHTMLDepth renders as an empty
+	// segment: no stack exhaustion and no junk terms from attribute soup.
+	openTags, closeTags := deepNesting(crawler.MaxHTMLDepthForTest() + 10)
+	deep := `<div class="e-content">` + openTags + `text` + closeTags + `</div>`
+	if got := crawler.StatusContent(deep); got != "" {
+		t.Errorf("expected empty content for over-deep e-content, got %q", got)
+	}
+}
+
+// TestExcessiveNestingParseError documents the parser's outer bound:
+// x/net/html rejects open element stacks beyond 512 nodes, and all three
+// extractors degrade gracefully on the parse error. It doubles as a canary:
+// if an x/net upgrade ever changes that bound, this test fails and the depth
+// limits above get re-reviewed.
+func TestExcessiveNestingParseError(t *testing.T) {
+	t.Parallel()
+	openTags, closeTags := deepNesting(600)
+	deep := openTags + `<a rel="tag" href="/tags/deep">#deep</a>` + closeTags
+	if got := crawler.ExtractTags(deep); len(got) != 0 {
+		t.Errorf("expected no tags from unparseable nesting, got %v", got)
+	}
+	if got := crawler.ProfileNote(deep); got != deep {
+		t.Errorf("expected passthrough for unparseable nesting, got %q", got)
+	}
+	if got := crawler.StatusContent(deep); got != deep {
+		t.Errorf("expected passthrough for unparseable nesting, got %q", got)
+	}
+}
