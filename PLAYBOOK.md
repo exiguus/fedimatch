@@ -352,6 +352,23 @@ change. In short:
   CLI logs a WARN per quarantined file after every command. The robots
   cache already treated any read error as a cache miss, so a corrupt cache
   entry is now quarantined and refetched automatically.
+- **Network-error retries (step 5)**: a transient network failure (connection
+  refused/reset, broken pipe, truncated read, temporary DNS failure) formerly
+  aborted the whole instance crawl — one dropped connection cost the entire
+  instance for the run. Now `doRequest` wraps the single attempt
+  (`requestOnce`) in a retry loop: up to `CRAWL_NETWORK_RETRIES` (default 2,
+  hard cap 5, `0` disables) retries with exponential backoff
+  (`CRAWL_RETRY_BACKOFF_SECONDS`, default 5s, doubling). Every attempt
+  consumes request budget and waits `max(per-host delay, backoff)` via
+  `waitHost`, so retries never weaken politeness; robots.txt fetches retry
+  too (same code path). Timeouts, context cancellation, HTTP status errors
+  and permanent failures (certificate errors, NXDOMAIN) are never retried —
+  classified by `retryableNetworkError` (explicit syscall/EOF/DNSError
+  checks; the deprecated `net.Error.Temporary()` is avoided). Verified with
+  hijack-based fake servers (connection dropped without response): retry
+  then succeed, exhausted retries, no retry on 500/429, budget stops
+  retries, backoff/delay spacing timing tests, robots-fetch retry, plus a
+  classification table test.
 
 ## 8. Status
 

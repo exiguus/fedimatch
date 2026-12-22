@@ -22,6 +22,7 @@ func clearEnv(t *testing.T) {
 		"CRAWL_MAX_DENIED_PER_HOST", "CRAWL_CONNECTIONS_PER_USER", "CRAWL_MAX_STORED_PEERS", "CRAWL_SKIP_BOTS",
 		"CRAWL_FETCH_CONNECTIONS", "CRAWL_TIMEOUT_SECONDS", "CRAWL_USER_AGENT", "CRAWL_STUB_TTL_DAYS",
 		"CRAWL_MAX_CONCURRENT_INSTANCES",
+		"CRAWL_NETWORK_RETRIES", "CRAWL_RETRY_BACKOFF_SECONDS",
 		"CRAWL_IGNORE_ROBOTS_OWN_INSTANCE", "CRAWL_INSTANCE_BLACKLIST",
 		"PROFILE_STATUSES_LIMIT", "PROFILE_CONNECTIONS_LIMIT", "PROFILE_MAX_INTERESTS",
 		"PROFILE_CREATE_STUBS",
@@ -72,6 +73,12 @@ func TestLoadDefaults(t *testing.T) {
 	}
 	if cfg.Crawl.MaxConcurrentInstances != 3 {
 		t.Errorf("MaxConcurrentInstances: expected 3, got %d", cfg.Crawl.MaxConcurrentInstances)
+	}
+	if cfg.Crawl.NetworkRetries != 2 {
+		t.Errorf("NetworkRetries: expected 2, got %d", cfg.Crawl.NetworkRetries)
+	}
+	if cfg.Crawl.RetryBackoff != 5*time.Second {
+		t.Errorf("RetryBackoff: expected 5s, got %v", cfg.Crawl.RetryBackoff)
 	}
 	if !cfg.Crawl.SkipBots || !cfg.Crawl.FetchConnections || !cfg.Profile.CreateStubs {
 		t.Errorf("expected boolean defaults to be true: %+v", cfg.Crawl)
@@ -129,6 +136,8 @@ func TestLoadHardCaps(t *testing.T) {
 	clearEnv(t)
 	t.Setenv("CRAWL_MAX_INSTANCES_PER_RUN", "99")
 	t.Setenv("CRAWL_MAX_USERS_PER_INSTANCE", "50")
+	t.Setenv("CRAWL_MAX_CONCURRENT_INSTANCES", "99")
+	t.Setenv("CRAWL_NETWORK_RETRIES", "99")
 
 	cfg, err := config.Load()
 	if err != nil {
@@ -141,6 +150,14 @@ func TestLoadHardCaps(t *testing.T) {
 	if cfg.Crawl.MaxUsersPerInstance != config.HardCapUsersPerInstance {
 		t.Errorf("expected clamp to %d, got %d",
 			config.HardCapUsersPerInstance, cfg.Crawl.MaxUsersPerInstance)
+	}
+	if cfg.Crawl.MaxConcurrentInstances != config.HardCapConcurrentInstances {
+		t.Errorf("expected clamp to %d, got %d",
+			config.HardCapConcurrentInstances, cfg.Crawl.MaxConcurrentInstances)
+	}
+	if cfg.Crawl.NetworkRetries != config.HardCapNetworkRetries {
+		t.Errorf("expected clamp to %d, got %d",
+			config.HardCapNetworkRetries, cfg.Crawl.NetworkRetries)
 	}
 }
 
@@ -216,6 +233,7 @@ func TestBlacklisted(t *testing.T) {
 		ConnectionsPerUser: 0, MaxStoredPeers: 0, SkipBots: false, FetchConnections: false,
 		Timeout: 0, UserAgent: "", OwnDomain: "", IgnoreRobotsOwnInstance: false,
 		InstanceBlacklist: []string{"trolls.example"}, StubTTL: 0, MaxConcurrentInstances: 0,
+		NetworkRetries: 0, RetryBackoff: 0,
 	}
 	tests := []struct {
 		name   string
@@ -245,6 +263,7 @@ func TestBlacklisted(t *testing.T) {
 		ConnectionsPerUser: 0, MaxStoredPeers: 0, SkipBots: false, FetchConnections: false,
 		Timeout: 0, UserAgent: "", OwnDomain: "", IgnoreRobotsOwnInstance: false,
 		InstanceBlacklist: nil, StubTTL: 0, MaxConcurrentInstances: 0,
+		NetworkRetries: 0, RetryBackoff: 0,
 	}
 	if empty.Blacklisted("trolls.example") {
 		t.Errorf("empty blacklist must not match")

@@ -37,6 +37,7 @@ func testConfig() config.Config {
 			BetweenInstances: 0, RequestBudget: 0, RecrawlInterval: 0, CacheTTL: 0, StatusesPerUser: 0,
 			ConnectionsPerUser: 0, MaxStoredPeers: 0, SkipBots: false, FetchConnections: false,
 			Timeout: 0, UserAgent: "", StubTTL: 0, MaxConcurrentInstances: 0,
+			NetworkRetries: 0, RetryBackoff: 0,
 			OwnDomain: "", IgnoreRobotsOwnInstance: false, InstanceBlacklist: nil, MaxDeniedPerHost: 0,
 		},
 		Profile: config.ProfileConfig{

@@ -271,6 +271,16 @@ invalid or negative values fall back to the defaults in `internal/config`.
   **Never paginate** — first page of any list endpoint only
   (`CRAWL_STATUSES_PER_USER`, `CRAWL_CONNECTIONS_PER_USER`).
 - **Max 10 instances** crawled per run (`CRAWL_MAX_INSTANCES_PER_RUN`).
+- **Network-error retries** (`CRAWL_NETWORK_RETRIES`, default 2, hard-capped
+  at 5, `0` disables; `CRAWL_RETRY_BACKOFF_SECONDS`, default 5s, doubling
+  per attempt): a request that failed with a **transient** network error
+  (connection refused/reset, broken pipe, truncated read, temporary DNS
+  failure) is retried with exponential backoff — robots.txt fetches
+  included. Every attempt consumes request budget and keeps the per-host
+  delay (the larger of backoff and delay wins), so retries never make the
+  crawler less polite. HTTP status errors (including 429 and 5xx), timeouts,
+  context cancellation and permanent failures (certificate errors, NXDOMAIN)
+  are never retried.
 - Per-run request budget (`CRAWL_REQUEST_BUDGET`); back off and skip an
   instance on HTTP 429; skip on 5xx. Recrawl an instance at most once per
   `CRAWL_RECRAWL_HOURS` (default 168h = 7 days, rotate the queue).
@@ -300,8 +310,8 @@ invalid or negative values fall back to the defaults in `internal/config`.
   handling.
 - The 10/10 limits are **hard caps enforced in code**
   (`config.HardCapInstancesPerRun`, `config.HardCapUsersPerInstance`,
-  `config.HardCapConcurrentInstances` = 5): configuration may lower them,
-  never raise them above 10/10/5.
+  `config.HardCapConcurrentInstances` = 5, `config.HardCapNetworkRetries` = 5):
+  configuration may lower them, never raise them above 10/10/5/5.
 - **Instance blacklist** (`CRAWL_INSTANCE_BLACKLIST`, comma-separated domain
   suffixes): an entry matches the domain itself **and all its subdomains**
   (`trolls.example` blocks `32903.trolls.example`). Enforced in

@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/exiguus/fedimatch/internal/config"
@@ -33,6 +34,9 @@ const (
 	uaSplitParts     = 2
 	jitterBytes      = 8
 	fallbackFraction = 0.5
+	// retryBackoffFactor is the multiplier applied to the retry backoff
+	// after every failed attempt (exponential backoff).
+	retryBackoffFactor = 2
 )
 
 // RobotsDeniedError is returned when robots.txt disallows a URL.
@@ -216,7 +220,7 @@ func (c *Client) getAccept(ctx context.Context, rawURL, accept string) ([]byte, 
 		if waitErr := c.waitHost(ctx, parsed.Host, c.cfg.Delay); waitErr != nil {
 			return nil, "", waitErr
 		}
-		return c.doRequest(ctx, rawURL, accept, parsed.Host)
+		return c.doRequest(ctx, rawURL, accept, parsed.Host, c.cfg.Delay)
 	}
 	rules, err := c.robotsFor(ctx, parsed.Host)
 	if err != nil {
@@ -234,7 +238,7 @@ func (c *Client) getAccept(ctx context.Context, rawURL, accept string) ([]byte, 
 	if waitErr := c.waitHost(ctx, parsed.Host, delay); waitErr != nil {
 		return nil, "", waitErr
 	}
-	return c.doRequest(ctx, rawURL, accept, parsed.Host)
+	return c.doRequest(ctx, rawURL, accept, parsed.Host, delay)
 }
 
 // skipsRobots reports whether the robots.txt check is skipped for the given
@@ -285,14 +289,81 @@ func (c *Client) getRaw(ctx context.Context, rawURL string) ([]byte, error) {
 	if waitErr := c.waitHost(ctx, parsed.Host, c.cfg.Delay); waitErr != nil {
 		return nil, waitErr
 	}
-	body, _, err := c.doRequest(ctx, rawURL, "application/json", parsed.Host)
+	body, _, err := c.doRequest(ctx, rawURL, "application/json", parsed.Host, c.cfg.Delay)
 	return body, err
 }
 
-// doRequest executes the HTTP request, enforces the budget and handles
-// status codes. It returns the response body and Content-Type. host is the
-// URL's host (with port), used for the access-denied circuit breaker.
-func (c *Client) doRequest(ctx context.Context, rawURL, accept, host string) ([]byte, string, error) {
+// doRequest executes the HTTP request with retries for transient network
+// errors, enforces the budget and handles status codes. It returns the
+// response body and Content-Type. host is the URL's host (with port), used
+// for the access-denied circuit breaker; delay is the per-host politeness
+// delay (robots crawl-delay included) and stays the minimum spacing between
+// any two attempts. A request that failed with a transient network error is
+// retried up to cfg.NetworkRetries times with exponentially growing backoff
+// (cfg.RetryBackoff as base); every attempt consumes budget and keeps the
+// per-host delay, so retries never make the crawler less polite.
+func (c *Client) doRequest(
+	ctx context.Context,
+	rawURL, accept, host string,
+	delay time.Duration,
+) ([]byte, string, error) {
+	backoff := c.cfg.RetryBackoff
+	for attempt := 1; ; attempt++ {
+		if attempt > 1 {
+			// The backoff grows exponentially; waitHost enforces the larger
+			// of backoff and per-host delay since the last contact.
+			if waitErr := c.waitHost(ctx, host, max(delay, backoff)); waitErr != nil {
+				return nil, "", waitErr
+			}
+		}
+		body, contentType, err := c.requestOnce(ctx, rawURL, accept, host)
+		if err == nil {
+			return body, contentType, nil
+		}
+		if !retryableNetworkError(err) || attempt > c.cfg.NetworkRetries {
+			return nil, "", err
+		}
+		c.logger.DebugContext(ctx, "transient network error, retrying",
+			slog.String("url", rawURL),
+			slog.Int("attempt", attempt),
+			slog.Duration("backoff", max(delay, backoff)),
+			slog.Any("error", err))
+		backoff *= retryBackoffFactor
+	}
+}
+
+// retryableNetworkError reports whether err is a transient network failure
+// worth retrying: connection refused/reset, broken pipe, truncated reads and
+// temporary name-server (DNS) failures. HTTP status errors, robots denials,
+// budget exhaustion, timeouts, context cancellation and permanent failures
+// (e.g. certificate errors, NXDOMAIN) are not retried — slow or
+// misconfigured servers must not be hammered.
+func retryableNetworkError(err error) bool {
+	if err == nil ||
+		errors.Is(err, context.Canceled) ||
+		errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return true
+	}
+	if errors.Is(err, syscall.ECONNREFUSED) ||
+		errors.Is(err, syscall.ECONNRESET) ||
+		errors.Is(err, syscall.EPIPE) {
+		return true
+	}
+	var dnsErr *net.DNSError
+	if errors.As(err, &dnsErr) {
+		// A temporary name-server failure may resolve on retry; NXDOMAIN
+		// (IsNotFound) and timeouts are permanent for our purposes.
+		return dnsErr.IsTemporary && !dnsErr.IsTimeout
+	}
+	return false
+}
+
+// requestOnce performs a single HTTP attempt: budget reservation, request
+// execution and status-code handling.
+func (c *Client) requestOnce(ctx context.Context, rawURL, accept, host string) ([]byte, string, error) {
 	if budgetErr := c.takeBudget(); budgetErr != nil {
 		return nil, "", budgetErr
 	}

@@ -4,12 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -37,6 +41,8 @@ func testCrawlConfig() config.CrawlConfig {
 		MaxDeniedPerHost:        3,
 		StubTTL:                 0,
 		MaxConcurrentInstances:  1,
+		NetworkRetries:          0,
+		RetryBackoff:            0,
 		StatusesPerUser:         5,
 		ConnectionsPerUser:      5,
 		MaxStoredPeers:          50,
@@ -768,5 +774,295 @@ func TestClientConcurrentBudgetAtomic(t *testing.T) {
 	}
 	if left := client.BudgetLeft(); left != 0 {
 		t.Errorf("expected budget 0, got %d", left)
+	}
+}
+
+// dropConn simulates a transient network failure by closing the connection
+// without a response.
+func dropConn(t *testing.T, writer http.ResponseWriter) {
+	t.Helper()
+	hijacker, ok := writer.(http.Hijacker)
+	if !ok {
+		t.Errorf("response writer does not support hijacking")
+		return
+	}
+	conn, _, err := hijacker.Hijack()
+	if err != nil {
+		t.Errorf("hijack failed: %v", err)
+		return
+	}
+	_ = conn.Close()
+}
+
+// flakyServer returns a test server whose /api endpoint drops the first
+// dropTimes requests by closing the connection without a response (a
+// transient network failure), then answers "ok". robots.txt is always
+// served. Every response sets Connection: close so each request dials a
+// fresh connection and the http transport cannot mask the failure with its
+// own idempotent-request retry.
+func flakyServer(
+	t *testing.T,
+	dropTimes int32,
+	apiHits, robotsHits *atomic.Int32,
+) *httptest.Server {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, req *http.Request) {
+		writer.Header().Set("Connection", "close")
+		if req.URL.Path == "/robots.txt" {
+			robotsHits.Add(1)
+			_, _ = writer.Write([]byte("User-agent: *\nAllow: /\n"))
+			return
+		}
+		if apiHits.Add(1) <= dropTimes {
+			dropConn(t, writer)
+			return
+		}
+		_, _ = writer.Write([]byte("ok"))
+	}))
+	t.Cleanup(server.Close)
+	return server
+}
+
+func TestClientRetriesTransientNetworkError(t *testing.T) {
+	t.Parallel()
+	var apiHits, robotsHits atomic.Int32
+	server := flakyServer(t, 1, &apiHits, &robotsHits)
+
+	client := newTestClient(t, func(cfg *config.CrawlConfig) {
+		cfg.NetworkRetries = 1
+		cfg.RetryBackoff = 0
+	})
+	body, err := client.GetText(context.Background(), server.URL+"/api")
+	if err != nil {
+		t.Fatalf("expected the retry to succeed, got: %v", err)
+	}
+	if body != "ok" {
+		t.Errorf("unexpected body: %q", body)
+	}
+	if apiHits.Load() != 2 {
+		t.Errorf("expected 2 api attempts (1 dropped + 1 retried), got %d", apiHits.Load())
+	}
+	// robots (1) + two api attempts (2) consume three budget units.
+	if left := client.BudgetLeft(); left != testBudget-3 {
+		t.Errorf("expected budget %d, got %d", testBudget-3, left)
+	}
+}
+
+func TestClientRetryExhausted(t *testing.T) {
+	t.Parallel()
+	var apiHits, robotsHits atomic.Int32
+	server := flakyServer(t, 100, &apiHits, &robotsHits)
+
+	client := newTestClient(t, func(cfg *config.CrawlConfig) {
+		cfg.NetworkRetries = 2
+		cfg.RetryBackoff = 0
+	})
+	_, err := client.GetText(context.Background(), server.URL+"/api")
+	if err == nil {
+		t.Fatalf("expected an error after exhausted retries")
+	}
+	var budgetErr *crawler.BudgetExhaustedError
+	if errors.As(err, &budgetErr) {
+		t.Errorf("expected the network error, not budget exhaustion: %v", err)
+	}
+	// 1 initial attempt + 2 retries.
+	if apiHits.Load() != 3 {
+		t.Errorf("expected 3 api attempts, got %d", apiHits.Load())
+	}
+	if left := client.BudgetLeft(); left != testBudget-4 {
+		t.Errorf("expected budget %d (robots + 3 attempts), got %d", testBudget-4, left)
+	}
+}
+
+func TestClientNoRetryOnHTTPStatus(t *testing.T) {
+	t.Parallel()
+	for _, status := range []int{http.StatusInternalServerError, http.StatusTooManyRequests} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			t.Parallel()
+			var hits atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, req *http.Request) {
+				if req.URL.Path == "/robots.txt" {
+					_, _ = writer.Write([]byte("User-agent: *\nAllow: /\n"))
+					return
+				}
+				hits.Add(1)
+				writer.WriteHeader(status)
+			}))
+			defer server.Close()
+
+			client := newTestClient(t, func(cfg *config.CrawlConfig) {
+				cfg.NetworkRetries = 3
+				cfg.RetryBackoff = 0
+			})
+			_, err := client.GetText(context.Background(), server.URL+"/api")
+			if err == nil {
+				t.Fatalf("expected an error for HTTP %d", status)
+			}
+			if hits.Load() != 1 {
+				t.Errorf("HTTP %d must not be retried, got %d attempts", status, hits.Load())
+			}
+		})
+	}
+}
+
+func TestClientRetryRespectsBudget(t *testing.T) {
+	t.Parallel()
+	var apiHits, robotsHits atomic.Int32
+	server := flakyServer(t, 100, &apiHits, &robotsHits)
+
+	client := newTestClient(t, func(cfg *config.CrawlConfig) {
+		cfg.RequestBudget = 2 // robots + one api attempt.
+		cfg.NetworkRetries = 5
+		cfg.RetryBackoff = 0
+	})
+	_, err := client.GetText(context.Background(), server.URL+"/api")
+	var budgetErr *crawler.BudgetExhaustedError
+	if !errors.As(err, &budgetErr) {
+		t.Fatalf("expected BudgetExhaustedError, got %v", err)
+	}
+	if apiHits.Load() != 1 {
+		t.Errorf("expected exactly 1 api attempt before the budget ran out, got %d", apiHits.Load())
+	}
+}
+
+func TestClientRetryBackoffSpacing(t *testing.T) {
+	t.Parallel()
+	t.Run("backoff applies", func(t *testing.T) {
+		t.Parallel()
+		var apiHits, robotsHits atomic.Int32
+		server := flakyServer(t, 1, &apiHits, &robotsHits)
+		const backoff = 150 * time.Millisecond
+
+		client := newTestClient(t, func(cfg *config.CrawlConfig) {
+			cfg.NetworkRetries = 1
+			cfg.RetryBackoff = backoff
+		})
+		start := time.Now()
+		if _, err := client.GetText(context.Background(), server.URL+"/api"); err != nil {
+			t.Fatalf("request failed: %v", err)
+		}
+		if elapsed := time.Since(start); elapsed < backoff {
+			t.Errorf("expected at least %v between attempts, took %v", backoff, elapsed)
+		}
+	})
+	t.Run("per-host delay wins over smaller backoff", func(t *testing.T) {
+		t.Parallel()
+		var apiHits, robotsHits atomic.Int32
+		server := flakyServer(t, 1, &apiHits, &robotsHits)
+		const delay = 200 * time.Millisecond
+
+		client := newTestClient(t, func(cfg *config.CrawlConfig) {
+			cfg.Delay = delay
+			cfg.NetworkRetries = 1
+			cfg.RetryBackoff = 10 * time.Millisecond
+		})
+		start := time.Now()
+		if _, err := client.GetText(context.Background(), server.URL+"/api"); err != nil {
+			t.Fatalf("request failed: %v", err)
+		}
+		if elapsed := time.Since(start); elapsed < delay {
+			t.Errorf("expected the per-host delay %v to be kept, took %v", delay, elapsed)
+		}
+	})
+}
+
+func TestClientRobotsFetchRetries(t *testing.T) {
+	t.Parallel()
+	var apiHits, robotsHits atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, req *http.Request) {
+		writer.Header().Set("Connection", "close")
+		if req.URL.Path != "/robots.txt" {
+			apiHits.Add(1)
+			_, _ = writer.Write([]byte("ok"))
+			return
+		}
+		if robotsHits.Add(1) == 1 {
+			dropConn(t, writer)
+			return
+		}
+		_, _ = writer.Write([]byte("User-agent: *\nAllow: /\n"))
+	}))
+	defer server.Close()
+
+	client := newTestClient(t, func(cfg *config.CrawlConfig) {
+		cfg.NetworkRetries = 1
+		cfg.RetryBackoff = 0
+	})
+	if _, err := client.GetText(context.Background(), server.URL+"/api"); err != nil {
+		t.Fatalf("expected the retried robots.txt fetch to succeed: %v", err)
+	}
+	if robotsHits.Load() != 2 {
+		t.Errorf("expected 2 robots.txt attempts (1 dropped + 1 retried), got %d", robotsHits.Load())
+	}
+}
+
+func TestRetryableNetworkError(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{name: "nil", err: nil, want: false},
+		{name: "canceled", err: context.Canceled, want: false},
+		{name: "deadline", err: context.DeadlineExceeded, want: false},
+		{name: "eof", err: io.EOF, want: true},
+		{name: "unexpected eof", err: io.ErrUnexpectedEOF, want: true},
+		{name: "wrapped eof", err: fmt.Errorf("GET x: %w", io.EOF), want: true},
+		{name: "conn refused", err: syscall.ECONNREFUSED, want: true},
+		{name: "conn reset", err: fmt.Errorf("read: %w", syscall.ECONNRESET), want: true},
+		{name: "broken pipe", err: syscall.EPIPE, want: true},
+		{
+			name: "temporary dns",
+			err: &net.DNSError{
+				Err:         "server misbehaving",
+				Name:        "x.example",
+				Server:      "",
+				IsTimeout:   false,
+				IsTemporary: true,
+				IsNotFound:  false,
+				UnwrapErr:   nil,
+			},
+			want: true,
+		},
+		{
+			name: "nxdomain",
+			err: &net.DNSError{
+				Err:         "no such host",
+				Name:        "x.example",
+				Server:      "",
+				IsTimeout:   false,
+				IsTemporary: false,
+				IsNotFound:  true,
+				UnwrapErr:   nil,
+			},
+			want: false,
+		},
+		{
+			name: "dns timeout",
+			err: &net.DNSError{
+				Err:         "i/o timeout",
+				Name:        "x.example",
+				Server:      "",
+				IsTimeout:   true,
+				IsTemporary: true,
+				IsNotFound:  false,
+				UnwrapErr:   nil,
+			},
+			want: false,
+		},
+		{name: "http status", err: &crawler.HTTPStatusError{URL: "x", Status: 500}, want: false},
+		{name: "rate limited", err: &crawler.RateLimitedError{URL: "x"}, want: false},
+		{name: "budget", err: &crawler.BudgetExhaustedError{}, want: false},
+		{name: "robots denied", err: &crawler.RobotsDeniedError{URL: "x"}, want: false},
+		{name: "plain", err: errors.New("boom"), want: false},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			if got := crawler.RetryableNetworkErrorForTest(test.err); got != test.want {
+				t.Errorf("retryableNetworkError(%v) = %t, want %t", test.err, got, test.want)
+			}
+		})
 	}
 }

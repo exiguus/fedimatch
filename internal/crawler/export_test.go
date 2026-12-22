@@ -41,3 +41,9 @@ func BuildQueueForTest(r *Runner) ([]string, error) {
 func AvatarExtensionForTest(contentType string) string {
 	return avatarExtension(contentType)
 }
+
+// RetryableNetworkErrorForTest exposes retryableNetworkError for external
+// tests.
+func RetryableNetworkErrorForTest(err error) bool {
+	return retryableNetworkError(err)
+}

@@ -175,12 +175,18 @@ containers via `docker compose run --rm --no-deps`.
   different hosts may follow immediately. Descriptive `User-Agent`, per-run
   request budget, backoff on HTTP 429.
 - Hard caps in code: **max 10 instances per run, max 10 users per instance,
-  max 5 concurrent instances**, never paginate (first page only).
-  Configuration can lower, never raise them.
+  max 5 concurrent instances, max 5 network retries**, never paginate (first
+  page only). Configuration can lower, never raise them.
 - **Cross-host concurrency** (`CRAWL_MAX_CONCURRENT_INSTANCES`, default 3):
   instances are crawled in parallel by a worker pool, but requests to the
   same host always stay serial — per-host politeness is unchanged, only
   different hosts are contacted at the same time.
+- **Network-error retries** (`CRAWL_NETWORK_RETRIES`, default 2, `0`
+  disables): transient network failures (connection refused/reset, truncated
+  reads, temporary DNS failures) are retried with exponential backoff
+  (`CRAWL_RETRY_BACKOFF_SECONDS`, default 5s). Every attempt consumes request
+  budget and keeps the per-host delay, so retries stay polite. HTTP status
+  errors, timeouts and permanent failures are never retried.
 - Instances are recrawled at most once per `CRAWL_RECRAWL_HOURS` (default 7 days).
 - **Fetch-once caching** (`CRAWL_CACHE_TTL_HOURS`, default 4 weeks): per run,
   each robots.txt (per host) and each profile picture (per URL) is fetched at

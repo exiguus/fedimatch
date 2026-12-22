@@ -46,6 +46,8 @@ func testConfig(dataDir string) config.Config {
 			MaxDeniedPerHost:        0,
 			StubTTL:                 0,
 			MaxConcurrentInstances:  0,
+			NetworkRetries:          0,
+			RetryBackoff:            0,
 		},
 		Profile: config.ProfileConfig{
 			StatusesLimit:    1,

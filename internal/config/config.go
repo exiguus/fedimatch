@@ -19,6 +19,7 @@ const (
 	HardCapInstancesPerRun     = 10
 	HardCapUsersPerInstance    = 10
 	HardCapConcurrentInstances = 5
+	HardCapNetworkRetries      = 5
 )
 
 // Default values for all configuration keys. Empty, invalid or negative
@@ -40,6 +41,8 @@ const (
 	defaultCrawlMaxDenied      = 3
 	defaultCrawlStubTTL        = 30 * 24 * time.Hour // 30 days
 	defaultCrawlConcurrent     = 3
+	defaultCrawlNetRetries     = 2
+	defaultCrawlRetryBackoff   = 5 * time.Second
 	defaultCrawlStatuses       = 5
 	defaultCrawlConnections    = 5
 	defaultCrawlMaxPeers       = 50
@@ -107,7 +110,18 @@ type CrawlConfig struct {
 	// Requests to the same host stay serial regardless of this value; it only
 	// controls how many different hosts are contacted at once. Capped by
 	// HardCapConcurrentInstances.
-	MaxConcurrentInstances  int
+	MaxConcurrentInstances int
+	// NetworkRetries is the number of times a request that failed with a
+	// transient network error (connection refused/reset, truncated read,
+	// temporary DNS failure) is retried with exponential backoff before
+	// giving up. HTTP status errors, timeouts and context cancellation are
+	// never retried. Zero disables retries. Capped by HardCapNetworkRetries.
+	NetworkRetries int
+	// RetryBackoff is the base wait before the first retry; it doubles with
+	// every further attempt. The per-host delay remains the minimum spacing
+	// between any two requests, so a backoff smaller than the delay changes
+	// nothing.
+	RetryBackoff            time.Duration
 	StatusesPerUser         int
 	ConnectionsPerUser      int
 	MaxStoredPeers          int
@@ -169,6 +183,7 @@ func Load() (Config, error) {
 	cfg.Crawl.MaxInstancesPerRun = min(cfg.Crawl.MaxInstancesPerRun, HardCapInstancesPerRun)
 	cfg.Crawl.MaxUsersPerInstance = min(cfg.Crawl.MaxUsersPerInstance, HardCapUsersPerInstance)
 	cfg.Crawl.MaxConcurrentInstances = min(cfg.Crawl.MaxConcurrentInstances, HardCapConcurrentInstances)
+	cfg.Crawl.NetworkRetries = min(cfg.Crawl.NetworkRetries, HardCapNetworkRetries)
 
 	proxies, err := LoadTrustedProxies()
 	cfg.Web.TrustedProxies = proxies
@@ -229,6 +244,8 @@ func loadCrawl() CrawlConfig {
 		MaxDeniedPerHost:        getInt("CRAWL_MAX_DENIED_PER_HOST", defaultCrawlMaxDenied),
 		StubTTL:                 getDays("CRAWL_STUB_TTL_DAYS", defaultCrawlStubTTL),
 		MaxConcurrentInstances:  getInt("CRAWL_MAX_CONCURRENT_INSTANCES", defaultCrawlConcurrent),
+		NetworkRetries:          getInt("CRAWL_NETWORK_RETRIES", defaultCrawlNetRetries),
+		RetryBackoff:            getSeconds("CRAWL_RETRY_BACKOFF_SECONDS", defaultCrawlRetryBackoff),
 		StatusesPerUser:         getInt("CRAWL_STATUSES_PER_USER", defaultCrawlStatuses),
 		ConnectionsPerUser:      getInt("CRAWL_CONNECTIONS_PER_USER", defaultCrawlConnections),
 		MaxStoredPeers:          getInt("CRAWL_MAX_STORED_PEERS", defaultCrawlMaxPeers),

@@ -41,6 +41,7 @@ func testConfig(handle string) config.Config {
 			StatusesPerUser: 5, ConnectionsPerUser: 5, MaxStoredPeers: 50,
 			SkipBots: true, FetchConnections: true, Timeout: 5 * time.Second,
 			UserAgent: "fedimatch/0.1 (test)", StubTTL: 0, MaxConcurrentInstances: 0,
+			NetworkRetries: 0, RetryBackoff: 0,
 			OwnDomain: "", IgnoreRobotsOwnInstance: false, InstanceBlacklist: nil,
 		},
 		Profile: config.ProfileConfig{
