@@ -42,6 +42,7 @@ map-users.md              generated user map (sub-map overview links)
 maps/<acct>.md            one user sub-map chart per connected user
 avatars/<acct>.<ext>      downloaded user profile pictures (raster only)
 cache/robots/<host>.md    cached robots.txt per host (markdown + frontmatter)
+corrupt/                  quarantined markdown files that failed to parse
 matches/latest.md         latest scored candidates
 matches/<date>_<acct>.md  sent-match history
 site/                     generated static website
@@ -219,6 +220,10 @@ make all          # lint + test + secrets-scan + build
 
 ## Notes
 
+- A markdown file whose frontmatter fails to parse never aborts a run: it is
+  moved to `corrupt/` (quarantine, content preserved), a warning is logged,
+  and the next crawl/profile run rebuilds the data. Real I/O errors still
+  abort.
 - Your instance software matters: servers with a partial Mastodon API (e.g.
   **snac**) may return empty follow lists — discovery then relies on boosts
   and mentions inside toots, and matching on content similarity. The crawler

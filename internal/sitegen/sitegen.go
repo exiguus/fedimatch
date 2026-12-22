@@ -531,13 +531,18 @@ func rewriteMapLinks(rendered string) string {
 	})
 }
 
-// readMapBody reads a generated map markdown file; a missing file yields an
-// empty body because the maps command may not have run yet.
+// readMapBody reads a generated map markdown file; a missing or quarantined
+// (corrupt) file yields an empty body because the maps command may not have
+// run yet or regenerates the file.
 func (g *Generator) readMapBody(path string) (string, error) {
 	var doc mapFrontmatter
 	body, err := g.store.ReadMarkdown(path, &doc)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
+			return "", nil
+		}
+		var corrupt *storage.CorruptError
+		if errors.As(err, &corrupt) {
 			return "", nil
 		}
 		return "", fmt.Errorf("read map %s: %w", path, err)

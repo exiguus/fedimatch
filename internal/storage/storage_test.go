@@ -413,3 +413,209 @@ func TestPruneExpiredStubsDisabled(t *testing.T) {
 		t.Errorf("expected stub kept with ttl=0, got user=%v err=%v", user, lerr)
 	}
 }
+
+const (
+	testDirPerm  = 0o755
+	testFilePerm = 0o644
+)
+
+// writeRawFile writes raw content to path; a helper for corrupt files that
+// the Save* methods would never produce.
+func writeRawFile(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), testDirPerm); err != nil {
+		t.Fatalf("mkdir for %s: %v", path, err)
+	}
+	if err := os.WriteFile(path, []byte(content), testFilePerm); err != nil {
+		t.Fatalf("write %s: %v", path, err)
+	}
+}
+
+// quarantinedCopy returns the path a quarantined file was moved to.
+func quarantinedCopy(t *testing.T, store *storage.Store, path string) string {
+	t.Helper()
+	rel, err := filepath.Rel(store.Root(), path)
+	if err != nil {
+		t.Fatalf("rel %s: %v", path, err)
+	}
+	return filepath.Join(store.Root(), "corrupt", rel)
+}
+
+func TestListUsersSkipsCorruptFiles(t *testing.T) {
+	t.Parallel()
+	store := storage.NewWithClock(t.TempDir(), fixedClock())
+
+	alice := fullUser("alice@example.social")
+	bob := fullUser("bob@mas.example")
+	for _, user := range []model.User{alice, bob} {
+		u := user
+		if err := store.SaveUser(&u, "# user\n"); err != nil {
+			t.Fatalf("SaveUser failed: %v", err)
+		}
+	}
+	// One file with invalid YAML frontmatter, one without frontmatter at all.
+	badYAML := store.UserPath("mallory@evil.example")
+	writeRawFile(t, badYAML, "---\nacct: [unclosed\n---\n\n# Mallory\n")
+	noFrontmatter := store.UserPath("trent@evil.example")
+	writeRawFile(t, noFrontmatter, "# Trent\n\nno frontmatter here\n")
+
+	users, err := store.ListUsers()
+	if err != nil {
+		t.Fatalf("ListUsers must not abort on corrupt files: %v", err)
+	}
+	if len(users) != 2 {
+		t.Errorf("expected 2 intact users, got %d", len(users))
+	}
+	if corrupt := store.CorruptFiles(); len(corrupt) != 2 {
+		t.Errorf("expected 2 recorded corrupt files, got %d", len(corrupt))
+	}
+	for _, path := range []string{badYAML, noFrontmatter} {
+		if _, statErr := os.Stat(path); !errors.Is(statErr, os.ErrNotExist) {
+			t.Errorf("expected %s to be moved away", path)
+		}
+		if _, statErr := os.Stat(quarantinedCopy(t, store, path)); statErr != nil {
+			t.Errorf("expected quarantined copy of %s: %v", path, statErr)
+		}
+	}
+}
+
+func TestListInstancesSkipsCorruptFiles(t *testing.T) {
+	t.Parallel()
+	store := storage.NewWithClock(t.TempDir(), fixedClock())
+	if _, _, err := store.EnsureInstanceStub("good.example", model.ViaPeers); err != nil {
+		t.Fatalf("EnsureInstanceStub failed: %v", err)
+	}
+	badPath := store.InstancePath("broken.example")
+	writeRawFile(t, badPath, "---\ndomain: [unclosed\n---\n")
+
+	instances, err := store.ListInstances()
+	if err != nil {
+		t.Fatalf("ListInstances must not abort on corrupt files: %v", err)
+	}
+	if len(instances) != 1 || instances[0].Domain != "good.example" {
+		t.Errorf("unexpected instances: %+v", instances)
+	}
+	if corrupt := store.CorruptFiles(); len(corrupt) != 1 {
+		t.Errorf("expected 1 recorded corrupt file, got %d", len(corrupt))
+	}
+	if _, statErr := os.Stat(quarantinedCopy(t, store, badPath)); statErr != nil {
+		t.Errorf("expected quarantined copy of %s: %v", badPath, statErr)
+	}
+}
+
+func TestListMatchHistorySkipsCorruptFiles(t *testing.T) {
+	t.Parallel()
+	store := storage.NewWithClock(t.TempDir(), fixedClock())
+	match := &model.Match{
+		Type:    model.TypeMatch,
+		Date:    "2026-02-05",
+		Acct:    "alice@example.social",
+		Score:   testScore,
+		Sent:    true,
+		Reasons: []string{"shared interest: photography"},
+	}
+	if err := store.SaveMatch(match); err != nil {
+		t.Fatalf("SaveMatch failed: %v", err)
+	}
+	writeRawFile(t, filepath.Join(store.MatchesDir(), "2026-02-04_bob@mas.example.md"),
+		"---\ndate: [unclosed\n---\n")
+
+	history, err := store.ListMatchHistory()
+	if err != nil {
+		t.Fatalf("ListMatchHistory must not abort on corrupt files: %v", err)
+	}
+	if len(history) != 1 || history[0].Acct != "alice@example.social" {
+		t.Errorf("unexpected history: %+v", history)
+	}
+	if corrupt := store.CorruptFiles(); len(corrupt) != 1 {
+		t.Errorf("expected 1 recorded corrupt file, got %d", len(corrupt))
+	}
+}
+
+func TestLoadUserCorruptTreatedAsAbsent(t *testing.T) {
+	t.Parallel()
+	store := storage.NewWithClock(t.TempDir(), fixedClock())
+	writeRawFile(t, store.UserPath("alice@example.social"), "---\nacct: [unclosed\n---\n")
+
+	user, _, err := store.LoadUser("alice@example.social")
+	if err != nil {
+		t.Fatalf("LoadUser must treat a corrupt file as absent: %v", err)
+	}
+	if user != nil {
+		t.Errorf("expected nil user for corrupt file, got %+v", user)
+	}
+	if corrupt := store.CorruptFiles(); len(corrupt) != 1 {
+		t.Errorf("expected 1 recorded corrupt file, got %d", len(corrupt))
+	}
+
+	// Self-heal: a fresh stub can be created where the corrupt file was.
+	stub, created, serr := store.EnsureUserStub("alice@example.social", model.SourceConnection)
+	if serr != nil {
+		t.Fatalf("EnsureUserStub after quarantine failed: %v", serr)
+	}
+	if !created || !stub.Stub {
+		t.Errorf("expected fresh stub after quarantine, got created=%v stub=%v", created, stub.Stub)
+	}
+}
+
+func TestLoadMeCorruptTreatedAsAbsent(t *testing.T) {
+	t.Parallel()
+	store := storage.NewWithClock(t.TempDir(), fixedClock())
+	writeRawFile(t, store.MePath(), "---\nhandle: [unclosed\n---\n")
+
+	me, _, err := store.LoadMe()
+	if err != nil {
+		t.Fatalf("LoadMe must treat a corrupt file as absent: %v", err)
+	}
+	if me != nil {
+		t.Errorf("expected nil me for corrupt file, got %+v", me)
+	}
+}
+
+func TestReadMarkdownCorruptError(t *testing.T) {
+	t.Parallel()
+	store := storage.NewWithClock(t.TempDir(), fixedClock())
+	badPath := store.UserPath("alice@example.social")
+	writeRawFile(t, badPath, "no frontmatter at all\n")
+
+	var target model.User
+	_, err := store.ReadMarkdown(badPath, &target)
+	var corrupt *storage.CorruptError
+	if !errors.As(err, &corrupt) {
+		t.Fatalf("expected *CorruptError, got %v", err)
+	}
+	if corrupt.Path != badPath {
+		t.Errorf("unexpected corrupt path: %q", corrupt.Path)
+	}
+
+	// Missing files keep their os.ErrNotExist identity.
+	missingPath := store.UserPath("nobody@example.social")
+	if _, merr := store.ReadMarkdown(missingPath, &target); !errors.Is(merr, os.ErrNotExist) {
+		t.Errorf("expected os.ErrNotExist for missing file, got %v", merr)
+	}
+}
+
+func TestListUsersAbortsOnIOErrors(t *testing.T) {
+	t.Parallel()
+	store := storage.NewWithClock(t.TempDir(), fixedClock())
+	// A symlink loop is unreadable without being missing or corrupt: real
+	// I/O errors must still abort the list.
+	loopPath := store.UserPath("loop@example.social")
+	if err := os.MkdirAll(store.UsersDir(), testDirPerm); err != nil {
+		t.Fatalf("mkdir users dir: %v", err)
+	}
+	if err := os.Symlink(filepath.Base(loopPath), loopPath); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	_, err := store.ListUsers()
+	if err == nil {
+		t.Fatalf("expected ListUsers to abort on an unreadable file")
+	}
+	var corrupt *storage.CorruptError
+	if errors.As(err, &corrupt) {
+		t.Errorf("I/O error must not be reported as corrupt: %v", err)
+	}
+	if corrupt := store.CorruptFiles(); len(corrupt) != 0 {
+		t.Errorf("expected no recorded corrupt files, got %d", len(corrupt))
+	}
+}

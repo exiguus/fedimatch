@@ -340,6 +340,18 @@ change. In short:
   collide; avatar fetch-once got a mutex with double-check. Verified with
   `go test -race` (clean) plus timing tests: same-host requests serialize,
   different-host requests parallelize, concurrent budget never overspends.
+- **Corrupt-file resilience (step 4)**: one unparseable markdown file
+  formerly aborted whole commands (`ListUsers` returned on the first bad
+  file, killing match/maps/sitegen/crawl-queue runs). Now `ReadMarkdown`
+  quarantines such files — moves them to `corrupt/<relative-path>` (content
+  preserved for inspection), records them on the store and returns a typed
+  `*CorruptError`. List operations skip corrupt files (real I/O errors like
+  permissions still abort); `LoadMe`/`LoadUser`/`LoadInstance` treat a
+  corrupt file like a missing one so the next save rebuilds it
+  (self-healing); sitegen treats a corrupt map file like a missing one; the
+  CLI logs a WARN per quarantined file after every command. The robots
+  cache already treated any read error as a cache miss, so a corrupt cache
+  entry is now quarantined and refetched automatically.
 
 ## 8. Status
 

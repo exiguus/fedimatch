@@ -88,6 +88,10 @@ func Main(args []string) int {
 
 	store := storage.New(cfg.DataDir)
 	runErr := dispatch(ctx, command, cfg, store, logger)
+	for _, file := range store.CorruptFiles() {
+		logger.WarnContext(ctx, "quarantined corrupt markdown file",
+			slog.String("path", file.Path), slog.Any("err", file.Err))
+	}
 	if runErr == nil {
 		return exitOK
 	}

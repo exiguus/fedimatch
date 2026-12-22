@@ -20,6 +20,8 @@ const (
 	testHighlightMinScore = 0.8
 	testTopScore          = 0.95
 	testBaseURL           = "https://fedimatch.example"
+	testDirPerm           = 0o755
+	testFilePerm          = 0o644
 )
 
 // mapDoc mirrors the frontmatter of the generated map files.
@@ -542,4 +544,36 @@ func TestGenerateListPageCounts(t *testing.T) {
 	assertContains(t, users, "2 of 3 profiles fully crawled (rest are stubs)")
 	instances := readSiteFile(t, store, "instances/index.html")
 	assertContains(t, instances, "2 of 3 instances crawled (rest only discovered)")
+}
+
+func TestGenerateSkipsCorruptFiles(t *testing.T) {
+	store := newTestStore(t)
+	writeFixtures(t, store)
+	// A corrupt user profile and a corrupt map sub-page must not abort the
+	// generation; both are quarantined below the corrupt directory.
+	corruptUser := store.UserPath("mallory@evil.example")
+	corruptMap := store.MapSubPath("broken.example")
+	for _, path := range []string{corruptUser, corruptMap} {
+		if err := os.MkdirAll(filepath.Dir(path), testDirPerm); err != nil {
+			t.Fatalf("mkdir for %s: %v", path, err)
+		}
+		if err := os.WriteFile(path, []byte("---\nacct: [unclosed\n---\n"), testFilePerm); err != nil {
+			t.Fatalf("write %s: %v", path, err)
+		}
+	}
+	generator := sitegen.NewGeneratorWithClock(store, testLogger(), fixedNow, testHighlightMinScore, testBaseURL)
+	if err := generator.Generate(nil, nil); err != nil {
+		t.Fatalf("generate must not abort on corrupt files: %v", err)
+	}
+	if corrupt := store.CorruptFiles(); len(corrupt) != 2 {
+		t.Errorf("expected 2 recorded corrupt files, got %d", len(corrupt))
+	}
+	for _, path := range []string{corruptUser, corruptMap} {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Errorf("expected %s to be quarantined", path)
+		}
+	}
+	// The intact pages are still generated.
+	_ = readSiteFile(t, store, "users/alice@example.com.html")
+	_ = readSiteFile(t, store, "maps/home.example.html")
 }

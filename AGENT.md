@@ -105,7 +105,8 @@ All core packages are implemented, tested and lint-clean:
   raw HTML in bios is omitted. Users with a match score >=
   `MATCH_HIGHLIGHT_SCORE` (default 0.8) are highlighted.
 - **`internal/storage`**, **`internal/model`**, **`internal/textvec`**:
-  markdown+YAML-frontmatter store (atomic writes, idempotent merging), domain
+  markdown+YAML-frontmatter store (atomic writes, idempotent merging,
+  corrupt-file quarantine), domain
   types, TF-like token vectors. Tokenization drops URLs/handles, short tokens,
   numbers, EN+DE stopwords, noise words and EN+DE verbs (nouns/names are
   kept). **Hashtags bypass all word filters**: they are used as-is (whole
@@ -164,6 +165,7 @@ map-users.md              generated user map (sub-map overview links)
 maps/<acct>.md            one user sub-map chart per connected user
 avatars/<acct>.<ext>      downloaded user profile pictures (raster only)
 cache/robots/<host>.md    cached robots.txt per host (markdown + frontmatter)
+corrupt/                  quarantined markdown files that failed to parse
 matches/latest.md         latest scored candidates
 matches/<date>_<acct>.md  sent-match history
 site/                     generated static website
@@ -334,6 +336,16 @@ invalid or negative values fall back to the defaults in `internal/config`.
   see the layout above.
 - Writes must be idempotent/merging: re-crawling updates existing files
   instead of duplicating them.
+- **Corrupt-file resilience**: a markdown file whose frontmatter does not
+  parse is **quarantined** — moved to `corrupt/<original-relative-path>`
+  (content preserved for inspection), recorded on the store
+  (`Store.CorruptFiles()`) and reported as `*storage.CorruptError`; the CLI
+  logs a WARN per quarantined file after every command. List operations
+  (`ListUsers`, `ListInstances`, `ListMatchHistory`) skip corrupt files
+  instead of aborting; `LoadMe`/`LoadUser`/`LoadInstance` treat a corrupt
+  file like a missing one so the next save rebuilds it; sitegen treats a
+  corrupt map file like a missing one. Real I/O errors (permissions, disk)
+  still abort — only parse failures are tolerated.
 - **Stub expiry** (`CRAWL_STUB_TTL_DAYS`, default 30 days; `0` disables): at
   the start of every crawl run, never-crawled stubs older than the TTL are
   deleted — user profiles with `stub: true` and instances with

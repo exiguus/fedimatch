@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -20,6 +21,9 @@ const (
 	dirPerm          = 0o755
 	filePerm         = 0o644
 	frontmatterDelim = "---"
+	// corruptDirName is the subdirectory below the data root into which
+	// unparseable markdown files are moved (quarantined).
+	corruptDirName = "corrupt"
 )
 
 // FormatError is returned for malformed markdown documents.
@@ -31,20 +35,48 @@ func (e *FormatError) Error() string {
 	return "invalid markdown frontmatter in " + e.Path
 }
 
+// CorruptError reports a markdown file whose frontmatter could not be
+// parsed. The store has moved the file below the corrupt directory
+// (quarantine) and recorded the incident; callers may treat the file like
+// a missing one.
+type CorruptError struct {
+	Path string
+	Err  error
+}
+
+func (e *CorruptError) Error() string {
+	return "corrupt markdown file " + e.Path + ": " + e.Err.Error()
+}
+
+// Unwrap returns the underlying parse error.
+func (e *CorruptError) Unwrap() error {
+	return e.Err
+}
+
+// CorruptFile records one markdown file that failed to parse during this
+// process run.
+type CorruptFile struct {
+	Path string
+	Err  error
+}
+
 // Store provides access to the markdown data files below a root directory.
 type Store struct {
 	root string
 	now  func() time.Time
+
+	mu          sync.Mutex
+	quarantined []CorruptFile
 }
 
 // New returns a Store rooted at the given data directory.
 func New(root string) *Store {
-	return &Store{root: root, now: time.Now}
+	return &Store{root: root, now: time.Now, mu: sync.Mutex{}, quarantined: nil}
 }
 
 // NewWithClock returns a Store with a custom clock (used in tests).
 func NewWithClock(root string, now func() time.Time) *Store {
-	return &Store{root: root, now: now}
+	return &Store{root: root, now: now, mu: sync.Mutex{}, quarantined: nil}
 }
 
 // Root returns the data directory of the store.
@@ -227,7 +259,8 @@ func SplitMarkdown(data []byte) ([]byte, string, error) {
 
 // ReadMarkdown reads a markdown file and unmarshals its frontmatter into fm.
 // It returns the markdown body. os.ErrNotExist is wrapped and can be checked
-// with errors.Is.
+// with errors.Is. A file whose frontmatter does not parse is quarantined
+// (moved below the corrupt directory) and reported as *CorruptError.
 func (s *Store) ReadMarkdown(path string, target any) (string, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -235,14 +268,55 @@ func (s *Store) ReadMarkdown(path string, target any) (string, error) {
 	}
 	raw, body, err := SplitMarkdown(data)
 	if err != nil {
-		return "", fmt.Errorf("%s: %w", path, err)
+		return "", s.quarantine(path, err)
 	}
 	if len(raw) > 0 {
 		if uerr := yaml.Unmarshal(raw, target); uerr != nil {
-			return "", fmt.Errorf("parse frontmatter %s: %w", path, uerr)
+			return "", s.quarantine(path, uerr)
 		}
 	}
 	return body, nil
+}
+
+// quarantine moves an unparseable markdown file below the corrupt directory
+// (preserving its path relative to the data root), records the incident and
+// returns a *CorruptError. The move is best effort: when it fails the file
+// stays in place and is detected again on the next read, while the
+// CorruptError still keeps the current run going.
+func (s *Store) quarantine(path string, parseErr error) error {
+	rel, relerr := filepath.Rel(s.root, path)
+	if relerr == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		dest := filepath.Join(s.root, corruptDirName, rel)
+		if mderr := os.MkdirAll(filepath.Dir(dest), dirPerm); mderr == nil {
+			_ = os.Rename(path, dest)
+		}
+	}
+	s.mu.Lock()
+	s.quarantined = append(s.quarantined, CorruptFile{Path: path, Err: parseErr})
+	s.mu.Unlock()
+	return &CorruptError{Path: path, Err: parseErr}
+}
+
+// CorruptFiles returns the markdown files that failed to parse during this
+// process run and were quarantined below the corrupt directory.
+func (s *Store) CorruptFiles() []CorruptFile {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]CorruptFile, len(s.quarantined))
+	copy(out, s.quarantined)
+	return out
+}
+
+// isCorrupt reports whether err is a *CorruptError.
+func isCorrupt(err error) bool {
+	var corrupt *CorruptError
+	return errors.As(err, &corrupt)
+}
+
+// isAbsent reports whether err means the file does not exist or was
+// quarantined as corrupt — both are treated as "no profile yet".
+func isAbsent(err error) bool {
+	return errors.Is(err, os.ErrNotExist) || isCorrupt(err)
 }
 
 // WriteMarkdown writes a markdown file with frontmatter atomically
@@ -288,12 +362,12 @@ func (s *Store) WriteMarkdown(path string, target any, body string) error {
 }
 
 // LoadMe loads the owner profile. It returns nil (without error) when the
-// file does not exist yet.
+// file does not exist yet or was quarantined as corrupt.
 func (s *Store) LoadMe() (*model.Me, string, error) {
 	var owner model.Me
 	body, err := s.ReadMarkdown(s.MePath(), &owner)
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
+		if isAbsent(err) {
 			return nil, "", nil
 		}
 		return nil, "", err
@@ -307,12 +381,13 @@ func (s *Store) SaveMe(owner *model.Me, body string) error {
 }
 
 // LoadUser loads a user profile by acct. It returns nil (without error) when
-// the file does not exist yet.
+// the file does not exist yet or was quarantined as corrupt, so a fresh
+// profile can be rebuilt.
 func (s *Store) LoadUser(acct string) (*model.User, string, error) {
 	var user model.User
 	body, err := s.ReadMarkdown(s.UserPath(acct), &user)
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
+		if isAbsent(err) {
 			return nil, "", nil
 		}
 		return nil, "", err
@@ -325,7 +400,9 @@ func (s *Store) SaveUser(user *model.User, body string) error {
 	return s.WriteMarkdown(s.UserPath(user.Acct), user, body)
 }
 
-// ListUsers loads all user profiles from the users directory.
+// ListUsers loads all user profiles from the users directory. Files that
+// fail to parse are quarantined and skipped (see CorruptFiles); other read
+// errors abort the list.
 func (s *Store) ListUsers() ([]*model.User, error) {
 	entries, err := os.ReadDir(s.UsersDir())
 	if err != nil {
@@ -341,6 +418,9 @@ func (s *Store) ListUsers() ([]*model.User, error) {
 		}
 		var user model.User
 		if _, lerr := s.ReadMarkdown(filepath.Join(s.UsersDir(), entry.Name()), &user); lerr != nil {
+			if isCorrupt(lerr) {
+				continue
+			}
 			return nil, lerr
 		}
 		users = append(users, &user)
@@ -349,12 +429,12 @@ func (s *Store) ListUsers() ([]*model.User, error) {
 }
 
 // LoadInstance loads an instance profile by domain. It returns nil (without
-// error) when the file does not exist yet.
+// error) when the file does not exist yet or was quarantined as corrupt.
 func (s *Store) LoadInstance(domain string) (*model.Instance, string, error) {
 	var inst model.Instance
 	body, err := s.ReadMarkdown(s.InstancePath(domain), &inst)
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
+		if isAbsent(err) {
 			return nil, "", nil
 		}
 		return nil, "", err
@@ -368,6 +448,8 @@ func (s *Store) SaveInstance(inst *model.Instance, body string) error {
 }
 
 // ListInstances loads all instance profiles from the instances directory.
+// Files that fail to parse are quarantined and skipped (see CorruptFiles);
+// other read errors abort the list.
 func (s *Store) ListInstances() ([]*model.Instance, error) {
 	entries, err := os.ReadDir(s.InstancesDir())
 	if err != nil {
@@ -383,6 +465,9 @@ func (s *Store) ListInstances() ([]*model.Instance, error) {
 		}
 		var inst model.Instance
 		if _, lerr := s.ReadMarkdown(filepath.Join(s.InstancesDir(), entry.Name()), &inst); lerr != nil {
+			if isCorrupt(lerr) {
+				continue
+			}
 			return nil, lerr
 		}
 		instances = append(instances, &inst)
@@ -526,7 +611,9 @@ func stubExpired(firstSeen string, now time.Time, ttl time.Duration) bool {
 }
 
 // ListMatchHistory loads all sent-match records from the matches directory
-// (the latest.md candidates file is skipped).
+// (the latest.md candidates file is skipped). Files that fail to parse are
+// quarantined and skipped (see CorruptFiles); other read errors abort the
+// list.
 func (s *Store) ListMatchHistory() ([]*model.Match, error) {
 	entries, err := os.ReadDir(s.MatchesDir())
 	if err != nil {
@@ -542,6 +629,9 @@ func (s *Store) ListMatchHistory() ([]*model.Match, error) {
 		}
 		var match model.Match
 		if _, lerr := s.ReadMarkdown(filepath.Join(s.MatchesDir(), entry.Name()), &match); lerr != nil {
+			if isCorrupt(lerr) {
+				continue
+			}
 			return nil, lerr
 		}
 		matches = append(matches, &match)
