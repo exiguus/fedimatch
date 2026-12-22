@@ -369,6 +369,31 @@ change. In short:
   then succeed, exhausted retries, no retry on 500/429, budget stops
   retries, backoff/delay spacing timing tests, robots-fetch retry, plus a
   classification table test.
+- **Rate-limit backoff, run continues (step 6)**: an HTTP 429 formerly
+  aborted the whole crawl run (`crawlOne` set the worker-pool abort flag), so
+  one busy instance cost all remaining instances for the day. Now the client
+  marks the host rate-limited for the rest of the run (WARN once per host):
+  the current instance crawl stops early (rate errors propagate through
+  info/peers/directory/connections via the new `isRateLimited` helper, which
+  covers both `RateLimitedError` and the new `HostRateLimitedError`),
+  further requests to that host fast-fail in `getAccept`/`getRaw` without
+  contacting the server or consuming budget, avatars from it stay quiet, and
+  `crawlOne` counts the instance as skipped while the run **continues** with
+  the remaining instances. Budget exhaustion still aborts the run. Per-run,
+  in-memory — the next run retries. Verified: client fast-fail test (no
+  server hit, no budget spent, other hosts unaffected) and a runner test
+  with one 429-ing and one healthy instance (run completes, healthy instance
+  crawled, rate-limited host hit exactly twice).
+- **Retry-After honored (step 6 follow-up, owner decision)**: the breaker
+  first skipped a 429-ing host for the rest of the run regardless of the
+  server's hint. Now `rateLimitCooldown` parses the `Retry-After` header
+  (delta-seconds or HTTP date per RFC 9110) into a per-host cooldown end
+  time; while active, requests fast-fail, and once expired the entry is
+  deleted and the host may be contacted again within the same run. Missing,
+  unparseable or non-positive values keep the gentle default: skip for the
+  rest of the run (zero-time sentinel). Verified with a fake-clock client:
+  cooldown parsing table, seconds + HTTP-date expiry allowing retry, and an
+  invalid header keeping the per-run skip even hours later.
 
 ## 8. Status
 

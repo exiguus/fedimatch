@@ -47,3 +47,8 @@ func AvatarExtensionForTest(contentType string) string {
 func RetryableNetworkErrorForTest(err error) bool {
 	return retryableNetworkError(err)
 }
+
+// RateLimitCooldownForTest exposes rateLimitCooldown for external tests.
+func RateLimitCooldownForTest(now time.Time, retryAfter string) time.Time {
+	return rateLimitCooldown(now, retryAfter)
+}

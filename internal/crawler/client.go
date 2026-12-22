@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -84,6 +85,18 @@ func (e *HostDeniedError) Error() string {
 	return "too many access denied (HTTP 401/403) by " + e.Host + ", skipped for this run"
 }
 
+// HostRateLimitedError is returned when a host's rate-limit cooldown (from
+// an earlier HTTP 429 response) is still active: the request fast-fails
+// without contacting the server. Once the cooldown expires (Retry-After
+// honored) or the run ends, the host may be contacted again.
+type HostRateLimitedError struct {
+	Host string
+}
+
+func (e *HostRateLimitedError) Error() string {
+	return "rate limited (HTTP 429) by " + e.Host + ", skipped for this run"
+}
+
 // Client is a polite HTTP client for crawling fediverse instances. It
 // respects robots.txt, waits between requests to the same host (delay +
 // jitter), honors Crawl-delay and enforces a per-run request budget. The
@@ -102,10 +115,15 @@ type Client struct {
 	robotsIgnored map[string]bool
 	deniedCount   map[string]int
 	deniedHosts   map[string]bool
-	lastRequest   map[string]time.Time
-	hostLocks     map[string]*sync.Mutex
-	robotsStore   *storage.Store
-	now           func() time.Time
+	// rateLimitedUntil maps a host to the end of its rate-limit cooldown
+	// after an HTTP 429. A zero time means the host is skipped for the rest
+	// of the run (no usable Retry-After hint); an expired entry is deleted
+	// on the next request and the host may be contacted again.
+	rateLimitedUntil map[string]time.Time
+	lastRequest      map[string]time.Time
+	hostLocks        map[string]*sync.Mutex
+	robotsStore      *storage.Store
+	now              func() time.Time
 }
 
 // NewClient returns a polite Client using HTTPS.
@@ -117,22 +135,23 @@ func NewClient(cfg config.CrawlConfig, logger *slog.Logger) *Client {
 // (used in tests with httptest servers).
 func NewClientWithScheme(cfg config.CrawlConfig, logger *slog.Logger, scheme string) *Client {
 	return &Client{
-		cfg:           cfg,
-		userAgent:     cfg.UserAgent,
-		scheme:        scheme,
-		httpClient:    &http.Client{Timeout: cfg.Timeout},
-		logger:        logger,
-		mu:            sync.Mutex{},
-		budgetLeft:    cfg.RequestBudget,
-		robotsCache:   make(map[string]robotsRules),
-		robotsFailed:  make(map[string]error),
-		robotsIgnored: make(map[string]bool),
-		deniedCount:   make(map[string]int),
-		deniedHosts:   make(map[string]bool),
-		lastRequest:   make(map[string]time.Time),
-		hostLocks:     make(map[string]*sync.Mutex),
-		robotsStore:   nil,
-		now:           time.Now,
+		cfg:              cfg,
+		userAgent:        cfg.UserAgent,
+		scheme:           scheme,
+		httpClient:       &http.Client{Timeout: cfg.Timeout},
+		logger:           logger,
+		mu:               sync.Mutex{},
+		budgetLeft:       cfg.RequestBudget,
+		robotsCache:      make(map[string]robotsRules),
+		robotsFailed:     make(map[string]error),
+		robotsIgnored:    make(map[string]bool),
+		deniedCount:      make(map[string]int),
+		deniedHosts:      make(map[string]bool),
+		rateLimitedUntil: make(map[string]time.Time),
+		lastRequest:      make(map[string]time.Time),
+		hostLocks:        make(map[string]*sync.Mutex),
+		robotsStore:      nil,
+		now:              time.Now,
 	}
 }
 
@@ -213,6 +232,9 @@ func (c *Client) getAccept(ctx context.Context, rawURL, accept string) ([]byte, 
 	if deniedErr := c.hostDenied(parsed.Host); deniedErr != nil {
 		return nil, "", deniedErr
 	}
+	if limitedErr := c.hostRateLimited(parsed.Host); limitedErr != nil {
+		return nil, "", limitedErr
+	}
 	if c.skipsRobots(parsed.Hostname()) {
 		c.warnRobotsIgnored(ctx, parsed.Hostname())
 		unlock := c.lockHost(parsed.Host)
@@ -285,6 +307,9 @@ func (c *Client) getRaw(ctx context.Context, rawURL string) ([]byte, error) {
 	}
 	if deniedErr := c.hostDenied(parsed.Host); deniedErr != nil {
 		return nil, deniedErr
+	}
+	if limitedErr := c.hostRateLimited(parsed.Host); limitedErr != nil {
+		return nil, limitedErr
 	}
 	if waitErr := c.waitHost(ctx, parsed.Host, c.cfg.Delay); waitErr != nil {
 		return nil, waitErr
@@ -392,6 +417,7 @@ func (c *Client) requestOnce(ctx context.Context, rawURL, accept, host string) (
 		}
 		return body, contentType, nil
 	case http.StatusTooManyRequests:
+		c.recordRateLimited(ctx, host, resp.Header.Get("Retry-After"))
 		return nil, "", &RateLimitedError{URL: rawURL}
 	default:
 		return nil, "", &HTTPStatusError{URL: rawURL, Status: resp.StatusCode}
@@ -407,6 +433,69 @@ func (c *Client) hostDenied(host string) error {
 		return &HostDeniedError{Host: host}
 	}
 	return nil
+}
+
+// recordRateLimited stores the rate-limit cooldown for host after an HTTP
+// 429 response and logs the backoff once per active cooldown. The Retry-After
+// header (delta-seconds or HTTP date) sets the cooldown length; without a
+// usable hint the host is skipped for the rest of the run. Further requests
+// fast-fail without contacting the server while the cooldown is active.
+func (c *Client) recordRateLimited(ctx context.Context, host, retryAfter string) {
+	until := rateLimitCooldown(c.now(), retryAfter)
+	c.mu.Lock()
+	previous, seen := c.rateLimitedUntil[host]
+	wasActive := seen && (previous.IsZero() || c.now().Before(previous))
+	c.rateLimitedUntil[host] = until
+	c.mu.Unlock()
+	if wasActive {
+		return
+	}
+	if until.IsZero() {
+		c.logger.WarnContext(ctx, "rate limited, skipping host for this run",
+			slog.String("host", host))
+		return
+	}
+	c.logger.WarnContext(ctx, "rate limited, backing off host until retry-after",
+		slog.String("host", host),
+		slog.Duration("cooldown", until.Sub(c.now())))
+}
+
+// hostRateLimited returns a HostRateLimitedError while host's rate-limit
+// cooldown is active. Expired entries are deleted so the host may be
+// contacted again within the same run.
+func (c *Client) hostRateLimited(host string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	until, ok := c.rateLimitedUntil[host]
+	if !ok {
+		return nil
+	}
+	if until.IsZero() || c.now().Before(until) {
+		return &HostRateLimitedError{Host: host}
+	}
+	delete(c.rateLimitedUntil, host)
+	return nil
+}
+
+// rateLimitCooldown parses a Retry-After header value into a cooldown end
+// time. Delta-seconds (positive integer) and HTTP dates are accepted per
+// RFC 9110; missing, unparseable or non-positive values yield the zero time,
+// which means "skip the host for the rest of the run".
+func rateLimitCooldown(now time.Time, retryAfter string) time.Time {
+	value := strings.TrimSpace(retryAfter)
+	if value == "" {
+		return time.Time{}
+	}
+	if seconds, err := strconv.Atoi(value); err == nil {
+		if seconds <= 0 {
+			return time.Time{}
+		}
+		return now.Add(time.Duration(seconds) * time.Second)
+	}
+	if date, err := http.ParseTime(value); err == nil && date.After(now) {
+		return date
+	}
+	return time.Time{}
 }
 
 // lockHost acquires the per-host request lock and returns its unlock

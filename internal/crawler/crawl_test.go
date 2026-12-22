@@ -735,3 +735,52 @@ func TestCrawlConcurrentInstances(t *testing.T) {
 		}
 	}
 }
+
+func TestCrawlContinuesAfterRateLimit(t *testing.T) {
+	t.Parallel()
+	// Instance A answers every API request with HTTP 429; instance B is a
+	// healthy fake Mastodon. The run must skip A (backing its host off for
+	// the rest of the run) but still crawl B — a 429 must not abort the run.
+	var hitsA atomic.Int32
+	serverA := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, req *http.Request) {
+		hitsA.Add(1)
+		if req.URL.Path == "/robots.txt" {
+			_, _ = writer.Write([]byte("User-agent: *\nAllow: /\n"))
+			return
+		}
+		writer.WriteHeader(http.StatusTooManyRequests)
+	}))
+	defer serverA.Close()
+	domainA := strings.TrimPrefix(serverA.URL, "http://")
+
+	serverB := fakeMastodon(t, "")
+	defer serverB.Close()
+	domainB := strings.TrimPrefix(serverB.URL, "http://")
+
+	store := setupCrawlStore(t, domainB)
+	if _, _, err := store.EnsureInstanceStub(domainA, model.ViaPeers); err != nil {
+		t.Fatalf("EnsureInstanceStub failed: %v", err)
+	}
+
+	cfg := testFullConfig()
+	cfg.Crawl.MaxInstancesPerRun = 10
+	cfg.Crawl.MaxConcurrentInstances = 1
+	cfg.Crawl.RequestBudget = 500
+	client := crawler.NewClientWithScheme(cfg.Crawl, testLogger(), "http")
+	runner := crawler.NewRunnerWithClient(cfg, store, testLogger(), client, fixedNow)
+	report, err := runner.Run(context.Background())
+	if err != nil {
+		t.Fatalf("Run must not abort on HTTP 429: %v", err)
+	}
+	if report.InstancesVisited != 1 || report.InstancesSkipped != 1 {
+		t.Errorf("expected 1 visited (B) and 1 skipped (A), got %+v", report)
+	}
+	// A: robots.txt + one API attempt; all further requests fast-failed.
+	if hitsA.Load() != 2 {
+		t.Errorf("expected 2 hits on the rate-limited host, got %d", hitsA.Load())
+	}
+	instB, _, lerr := store.LoadInstance(domainB)
+	if lerr != nil || instB == nil || instB.CrawlStatus != model.StatusOK {
+		t.Errorf("expected instance B crawled ok, got %+v err %v", instB, lerr)
+	}
+}

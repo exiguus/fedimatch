@@ -223,22 +223,23 @@ func (r *Runner) worker(ctx context.Context, jobs *crawlJobs, local *Report) {
 	}
 }
 
-// crawlOne crawls one instance and classifies errors: budget and rate-limit
-// errors abort the run gently, others are noted and the run continues.
+// crawlOne crawls one instance and classifies errors: budget errors abort
+// the run gently; rate-limit errors skip the instance (the client backs the
+// host off for the rest of the run) while the run continues with the
+// remaining instances; other errors are noted and the run continues.
 func (r *Runner) crawlOne(ctx context.Context, domain string, local *Report, jobs *crawlJobs) {
 	crawlErr := r.crawlInstance(ctx, domain, local)
 	if crawlErr == nil {
 		return
 	}
 	var budgetErr *BudgetExhaustedError
-	var rateErr *RateLimitedError
 	switch {
 	case errors.As(crawlErr, &budgetErr):
 		local.Notes = append(local.Notes, "request budget exhausted")
 		jobs.abort.Store(true)
-	case errors.As(crawlErr, &rateErr):
-		local.Notes = append(local.Notes, "rate limited, aborting run gently")
-		jobs.abort.Store(true)
+	case isRateLimited(crawlErr):
+		local.InstancesSkipped++
+		local.Notes = append(local.Notes, fmt.Sprintf("%s: rate limited, skipping instance", domain))
 	default:
 		local.Notes = append(local.Notes, fmt.Sprintf("%s: %v", domain, crawlErr))
 	}
@@ -378,7 +379,8 @@ func (r *Runner) recentlyCrawled(lastCrawled time.Time) bool {
 
 // crawlInstance crawls a single instance: robots.txt, info, peers, directory
 // and user profiles. Errors are recorded on the instance profile; typed
-// errors (budget, rate limit) are returned to abort the run.
+// errors (budget, rate limit, denied host) are returned to stop the instance
+// crawl early.
 func (r *Runner) crawlInstance(ctx context.Context, domain string, report *Report) error {
 	if r.cfg.Crawl.Blacklisted(domain) {
 		r.logger.InfoContext(ctx, "skipping blacklisted instance", slog.String("domain", domain))
@@ -401,8 +403,7 @@ func (r *Runner) crawlInstance(ctx context.Context, domain string, report *Repor
 	compatible, infoErr := r.fetchInstanceInfo(ctx, mastodon, inst)
 	if infoErr != nil {
 		var budgetErr *BudgetExhaustedError
-		var rateErr *RateLimitedError
-		if errors.As(infoErr, &budgetErr) || errors.As(infoErr, &rateErr) {
+		if errors.As(infoErr, &budgetErr) || isRateLimited(infoErr) {
 			return infoErr
 		}
 		r.markInstance(inst, model.StatusError, "instance info failed: "+infoErr.Error())
@@ -417,8 +418,7 @@ func (r *Runner) crawlInstance(ctx context.Context, domain string, report *Repor
 
 	if peerErr := r.fetchPeers(ctx, mastodon, inst, report); peerErr != nil {
 		var budgetErr *BudgetExhaustedError
-		var rateErr *RateLimitedError
-		if errors.As(peerErr, &budgetErr) || errors.As(peerErr, &rateErr) {
+		if errors.As(peerErr, &budgetErr) || isRateLimited(peerErr) {
 			return peerErr
 		}
 		if isHostDenied(peerErr) {
@@ -454,6 +454,15 @@ func (r *Runner) markInstance(inst *model.Instance, status, note string) {
 func isHostDenied(err error) bool {
 	var deniedErr *HostDeniedError
 	return errors.As(err, &deniedErr)
+}
+
+// isRateLimited reports whether err is a rate-limit error: either the server
+// answered HTTP 429 (RateLimitedError) or the host is skipped for the rest
+// of the run after an earlier 429 (HostRateLimitedError).
+func isRateLimited(err error) bool {
+	var rateErr *RateLimitedError
+	var hostErr *HostRateLimitedError
+	return errors.As(err, &rateErr) || errors.As(err, &hostErr)
 }
 
 // skipInstance marks the instance as failed with note, counts it as skipped
@@ -583,10 +592,11 @@ func (r *Runner) crawlDirectory(ctx context.Context, mastodon *Mastodon, inst *m
 }
 
 // directoryUnavailable marks the instance directory as unavailable and logs
-// the reason. The error is tolerated: the instance stays mapped. A denied
-// host is not tolerated: the error propagates so the instance is skipped.
+// the reason. The error is tolerated: the instance stays mapped. A denied or
+// rate-limited host is not tolerated: the error propagates so the instance
+// crawl stops early.
 func (r *Runner) directoryUnavailable(ctx context.Context, inst *model.Instance, err error) error {
-	if isHostDenied(err) {
+	if isHostDenied(err) || isRateLimited(err) {
 		return err
 	}
 	inst.DirectoryEnabled = false
@@ -704,9 +714,9 @@ func (r *Runner) refreshAvatar(ctx context.Context, user *model.User, avatarURL 
 		r.avatarMu.Unlock()
 	}
 	if result.err != nil {
-		if isHostDenied(result.err) {
+		if isHostDenied(result.err) || isRateLimited(result.err) {
 			// The client already logged the host skip once; stay quiet here.
-			r.logger.DebugContext(ctx, "avatar skipped, host denied for this run",
+			r.logger.DebugContext(ctx, "avatar skipped, host blocked for this run",
 				slog.String("acct", user.Acct))
 			return
 		}
@@ -842,18 +852,16 @@ func (r *Runner) recordConnections(
 	limit := r.cfg.Crawl.ConnectionsPerUser
 	following, err := mastodon.Following(ctx, account.ID, limit)
 	if err != nil {
-		var rateErr *RateLimitedError
 		var budgetErr *BudgetExhaustedError
-		if errors.As(err, &rateErr) || errors.As(err, &budgetErr) {
+		if errors.As(err, &budgetErr) || isRateLimited(err) {
 			return err
 		}
 		following = nil
 	}
 	followers, err := mastodon.Followers(ctx, account.ID, limit)
 	if err != nil {
-		var rateErr *RateLimitedError
 		var budgetErr *BudgetExhaustedError
-		if errors.As(err, &rateErr) || errors.As(err, &budgetErr) {
+		if errors.As(err, &budgetErr) || isRateLimited(err) {
 			return err
 		}
 		followers = nil

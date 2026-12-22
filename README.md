@@ -173,7 +173,7 @@ containers via `docker compose run --rm --no-deps`.
 - Per-host delays: at least `CRAWL_DELAY_SECONDS` + jitter between any two
   requests to the **same** host (robots crawl-delay raises it); requests to
   different hosts may follow immediately. Descriptive `User-Agent`, per-run
-  request budget, backoff on HTTP 429.
+  request budget.
 - Hard caps in code: **max 10 instances per run, max 10 users per instance,
   max 5 concurrent instances, max 5 network retries**, never paginate (first
   page only). Configuration can lower, never raise them.
@@ -187,6 +187,13 @@ containers via `docker compose run --rm --no-deps`.
   (`CRAWL_RETRY_BACKOFF_SECONDS`, default 5s). Every attempt consumes request
   budget and keeps the per-host delay, so retries stay polite. HTTP status
   errors, timeouts and permanent failures are never retried.
+- **Rate-limit backoff** (HTTP 429): a host answering 429 is backed off —
+  further requests to it fast-fail without contacting the server — and the
+  run **continues** with the remaining instances instead of aborting. A
+  `Retry-After` header (seconds or HTTP date) sets the cooldown; once it
+  expires the host may be contacted again in the same run. Without a usable
+  header the host stays skipped for the rest of the run. The next run
+  retries anyway.
 - Instances are recrawled at most once per `CRAWL_RECRAWL_HOURS` (default 7 days).
 - **Fetch-once caching** (`CRAWL_CACHE_TTL_HOURS`, default 4 weeks): per run,
   each robots.txt (per host) and each profile picture (per URL) is fetched at

@@ -1053,6 +1053,7 @@ func TestRetryableNetworkError(t *testing.T) {
 		},
 		{name: "http status", err: &crawler.HTTPStatusError{URL: "x", Status: 500}, want: false},
 		{name: "rate limited", err: &crawler.RateLimitedError{URL: "x"}, want: false},
+		{name: "host rate limited", err: &crawler.HostRateLimitedError{Host: "x"}, want: false},
 		{name: "budget", err: &crawler.BudgetExhaustedError{}, want: false},
 		{name: "robots denied", err: &crawler.RobotsDeniedError{URL: "x"}, want: false},
 		{name: "plain", err: errors.New("boom"), want: false},
@@ -1064,5 +1065,235 @@ func TestRetryableNetworkError(t *testing.T) {
 				t.Errorf("retryableNetworkError(%v) = %t, want %t", test.err, got, test.want)
 			}
 		})
+	}
+}
+
+func TestClientRateLimitSkipsHost(t *testing.T) {
+	t.Parallel()
+	var hits atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, req *http.Request) {
+		hits.Add(1)
+		if req.URL.Path == "/robots.txt" {
+			_, _ = writer.Write([]byte("User-agent: *\nAllow: /\n"))
+			return
+		}
+		writer.WriteHeader(http.StatusTooManyRequests)
+	}))
+	defer server.Close()
+
+	client := newTestClient(t, nil)
+	_, firstErr := client.GetText(context.Background(), server.URL+"/api")
+	var rateErr *crawler.RateLimitedError
+	if !errors.As(firstErr, &rateErr) {
+		t.Fatalf("expected RateLimitedError, got %v", firstErr)
+	}
+	if hits.Load() != 2 {
+		t.Fatalf("expected 2 hits (robots + api), got %d", hits.Load())
+	}
+	budgetAfterFirst := client.BudgetLeft()
+
+	// A second request to the same host fast-fails without contacting the
+	// server and without consuming budget (per-run backoff).
+	_, secondErr := client.GetText(context.Background(), server.URL+"/api/other")
+	var hostErr *crawler.HostRateLimitedError
+	if !errors.As(secondErr, &hostErr) {
+		t.Fatalf("expected HostRateLimitedError, got %v", secondErr)
+	}
+	if hits.Load() != 2 {
+		t.Errorf("expected the fast-fail to not hit the server, got %d hits", hits.Load())
+	}
+	if client.BudgetLeft() != budgetAfterFirst {
+		t.Errorf("expected the fast-fail to not consume budget")
+	}
+
+	// A different host is unaffected.
+	other := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, req *http.Request) {
+		if req.URL.Path == "/robots.txt" {
+			_, _ = writer.Write([]byte("User-agent: *\nAllow: /\n"))
+			return
+		}
+		_, _ = writer.Write([]byte("ok"))
+	}))
+	defer other.Close()
+	body, err := client.GetText(context.Background(), other.URL+"/api")
+	if err != nil {
+		t.Fatalf("expected the other host to still work: %v", err)
+	}
+	if body != "ok" {
+		t.Errorf("unexpected body: %q", body)
+	}
+}
+
+func TestRateLimitCooldown(t *testing.T) {
+	t.Parallel()
+	now := fixedNow()
+	future := now.Add(2 * time.Hour).UTC().Format(http.TimeFormat)
+	past := now.Add(-2 * time.Hour).UTC().Format(http.TimeFormat)
+	tests := []struct {
+		name       string
+		retryAfter string
+		want       time.Time
+	}{
+		{name: "empty", retryAfter: "", want: time.Time{}},
+		{name: "garbage", retryAfter: "not-a-date", want: time.Time{}},
+		{name: "zero seconds", retryAfter: "0", want: time.Time{}},
+		{name: "negative seconds", retryAfter: "-5", want: time.Time{}},
+		{name: "fractional", retryAfter: "1.5", want: time.Time{}},
+		{name: "seconds", retryAfter: "60", want: now.Add(60 * time.Second)},
+		{name: "seconds whitespace", retryAfter: " 30 ", want: now.Add(30 * time.Second)},
+		{name: "http date future", retryAfter: future, want: now.Add(2 * time.Hour)},
+		{name: "http date past", retryAfter: past, want: time.Time{}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			got := crawler.RateLimitCooldownForTest(now, test.retryAfter)
+			if !got.Equal(test.want) {
+				t.Errorf("rateLimitCooldown(%q) = %v, want %v", test.retryAfter, got, test.want)
+			}
+		})
+	}
+}
+
+// rateLimitServer returns a test server that answers /api with HTTP 429 and
+// the given Retry-After header while limited is set, then with "ok". The
+// header value is fixed at construction so the handler never reads mutable
+// test state (race-safe).
+func rateLimitServer(t *testing.T, retryAfter string, hits *atomic.Int32, limited *atomic.Bool) *httptest.Server {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, req *http.Request) {
+		if req.URL.Path == "/robots.txt" {
+			_, _ = writer.Write([]byte("User-agent: *\nAllow: /\n"))
+			return
+		}
+		hits.Add(1)
+		if limited.Load() {
+			if retryAfter != "" {
+				writer.Header().Set("Retry-After", retryAfter)
+			}
+			writer.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+		_, _ = writer.Write([]byte("ok"))
+	}))
+	t.Cleanup(server.Close)
+	return server
+}
+
+func TestClientRateLimitRetryAfterSeconds(t *testing.T) {
+	t.Parallel()
+	now := fixedNow()
+	clock := func() time.Time { return now }
+	var hits atomic.Int32
+	var limited atomic.Bool
+	limited.Store(true)
+	server := rateLimitServer(t, "60", &hits, &limited)
+
+	cfg := testCrawlConfig()
+	client := crawler.NewClientWithCache(cfg, testLogger(), "http", nil, clock)
+
+	// First request: 429 with Retry-After: 60.
+	_, err := client.GetText(context.Background(), server.URL+"/api")
+	var rateErr *crawler.RateLimitedError
+	if !errors.As(err, &rateErr) {
+		t.Fatalf("expected RateLimitedError, got %v", err)
+	}
+
+	// Within the cooldown: fast-fail without hitting the server.
+	now = now.Add(30 * time.Second)
+	_, err = client.GetText(context.Background(), server.URL+"/api")
+	var hostErr *crawler.HostRateLimitedError
+	if !errors.As(err, &hostErr) {
+		t.Fatalf("expected HostRateLimitedError during cooldown, got %v", err)
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("expected no server hit during cooldown, got %d hits", hits.Load())
+	}
+
+	// After the cooldown expires the host may be contacted again.
+	limited.Store(false)
+	now = now.Add(31 * time.Second)
+	body, err := client.GetText(context.Background(), server.URL+"/api")
+	if err != nil {
+		t.Fatalf("expected the request after cooldown to succeed: %v", err)
+	}
+	if body != "ok" {
+		t.Errorf("unexpected body: %q", body)
+	}
+	if hits.Load() != 2 {
+		t.Errorf("expected 2 api hits total, got %d", hits.Load())
+	}
+}
+
+func TestClientRateLimitRetryAfterHTTPDate(t *testing.T) {
+	t.Parallel()
+	now := fixedNow()
+	clock := func() time.Time { return now }
+	retryAt := now.Add(120 * time.Second).UTC().Format(http.TimeFormat)
+	var hits atomic.Int32
+	var limited atomic.Bool
+	limited.Store(true)
+	server := rateLimitServer(t, retryAt, &hits, &limited)
+
+	cfg := testCrawlConfig()
+	client := crawler.NewClientWithCache(cfg, testLogger(), "http", nil, clock)
+
+	_, err := client.GetText(context.Background(), server.URL+"/api")
+	var rateErr *crawler.RateLimitedError
+	if !errors.As(err, &rateErr) {
+		t.Fatalf("expected RateLimitedError, got %v", err)
+	}
+
+	// Before the retry-at date: fast-fail.
+	now = now.Add(60 * time.Second)
+	_, err = client.GetText(context.Background(), server.URL+"/api")
+	var hostErr *crawler.HostRateLimitedError
+	if !errors.As(err, &hostErr) {
+		t.Fatalf("expected HostRateLimitedError before retry-at, got %v", err)
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("expected no server hit before retry-at, got %d hits", hits.Load())
+	}
+
+	// After the retry-at date: the host may be contacted again.
+	limited.Store(false)
+	now = now.Add(61 * time.Second)
+	if _, err = client.GetText(context.Background(), server.URL+"/api"); err != nil {
+		t.Fatalf("expected the request after retry-at to succeed: %v", err)
+	}
+	if hits.Load() != 2 {
+		t.Errorf("expected 2 api hits total, got %d", hits.Load())
+	}
+}
+
+func TestClientRateLimitInvalidRetryAfterSkipsRun(t *testing.T) {
+	t.Parallel()
+	now := fixedNow()
+	clock := func() time.Time { return now }
+	var hits atomic.Int32
+	var limited atomic.Bool
+	limited.Store(true)
+	server := rateLimitServer(t, "not-a-date", &hits, &limited)
+
+	cfg := testCrawlConfig()
+	client := crawler.NewClientWithCache(cfg, testLogger(), "http", nil, clock)
+
+	_, err := client.GetText(context.Background(), server.URL+"/api")
+	var rateErr *crawler.RateLimitedError
+	if !errors.As(err, &rateErr) {
+		t.Fatalf("expected RateLimitedError, got %v", err)
+	}
+
+	// Without a usable Retry-After hint the host stays skipped for the rest
+	// of the run, no matter how far the clock advances.
+	now = now.Add(10 * time.Hour)
+	limited.Store(false)
+	_, err = client.GetText(context.Background(), server.URL+"/api")
+	var hostErr *crawler.HostRateLimitedError
+	if !errors.As(err, &hostErr) {
+		t.Fatalf("expected HostRateLimitedError for the rest of the run, got %v", err)
+	}
+	if hits.Load() != 1 {
+		t.Errorf("expected no further server hits, got %d", hits.Load())
 	}
 }

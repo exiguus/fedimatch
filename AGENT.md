@@ -281,9 +281,19 @@ invalid or negative values fall back to the defaults in `internal/config`.
   crawler less polite. HTTP status errors (including 429 and 5xx), timeouts,
   context cancellation and permanent failures (certificate errors, NXDOMAIN)
   are never retried.
-- Per-run request budget (`CRAWL_REQUEST_BUDGET`); back off and skip an
-  instance on HTTP 429; skip on 5xx. Recrawl an instance at most once per
-  `CRAWL_RECRAWL_HOURS` (default 168h = 7 days, rotate the queue).
+- Per-run request budget (`CRAWL_REQUEST_BUDGET`); skip on 5xx. Recrawl an
+  instance at most once per `CRAWL_RECRAWL_HOURS` (default 168h = 7 days,
+  rotate the queue).
+- **Rate-limit backoff** (HTTP 429): a host that answers with 429 is backed
+  off — the current instance crawl stops early, further requests to that
+  host fast-fail without contacting the server or consuming budget
+  (`HostRateLimitedError`, logged once per cooldown at WARN), and the run
+  **continues** with the remaining instances instead of aborting. A
+  `Retry-After` header (delta-seconds or HTTP date, RFC 9110) sets the
+  cooldown length — once it expires the host may be contacted again within
+  the same run; without a usable hint the host stays skipped for the rest
+  of the run. State is per-run, in-memory. Budget exhaustion still aborts
+  the run.
 - **Fetch-once caching** for `robots.txt` and profile pictures
   (`CRAWL_CACHE_TTL_HOURS`, default 672h = 4 weeks; `0` disables the
   persistent cache):
