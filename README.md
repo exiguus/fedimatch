@@ -169,8 +169,10 @@ containers via `docker compose run --rm --no-deps`.
 - `robots.txt` of every instance is respected — **except your own instance**
   (derived from `FEDIMATCH_HANDLE`; disable with
   `CRAWL_IGNORE_ROBOTS_OWN_INSTANCE=false`). The exception is logged at WARN.
-- Delays between requests (`CRAWL_DELAY_SECONDS` + jitter), descriptive
-  `User-Agent`, per-run request budget, backoff on HTTP 429.
+- Per-host delays: at least `CRAWL_DELAY_SECONDS` + jitter between any two
+  requests to the **same** host (robots crawl-delay raises it); requests to
+  different hosts may follow immediately. Descriptive `User-Agent`, per-run
+  request budget, backoff on HTTP 429.
 - Hard caps in code: **max 10 instances per run, max 10 users per instance**,
   never paginate (first page only). Configuration can lower, never raise them.
 - Instances are recrawled at most once per `CRAWL_RECRAWL_HOURS` (default 7 days).

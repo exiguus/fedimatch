@@ -81,9 +81,10 @@ func (e *HostDeniedError) Error() string {
 }
 
 // Client is a polite HTTP client for crawling fediverse instances. It
-// respects robots.txt, waits between requests (delay + jitter), honors
-// Crawl-delay and enforces a per-run request budget. The single exception:
-// when configured, robots.txt is ignored for the owner's own instance.
+// respects robots.txt, waits between requests to the same host (delay +
+// jitter), honors Crawl-delay and enforces a per-run request budget. The
+// single exception: when configured, robots.txt is ignored for the owner's
+// own instance.
 type Client struct {
 	cfg           config.CrawlConfig
 	userAgent     string
@@ -97,6 +98,7 @@ type Client struct {
 	robotsIgnored map[string]bool
 	deniedCount   map[string]int
 	deniedHosts   map[string]bool
+	lastRequest   map[string]time.Time
 	robotsStore   *storage.Store
 	now           func() time.Time
 }
@@ -122,6 +124,7 @@ func NewClientWithScheme(cfg config.CrawlConfig, logger *slog.Logger, scheme str
 		robotsIgnored: make(map[string]bool),
 		deniedCount:   make(map[string]int),
 		deniedHosts:   make(map[string]bool),
+		lastRequest:   make(map[string]time.Time),
 		robotsStore:   nil,
 		now:           time.Now,
 	}
@@ -206,7 +209,7 @@ func (c *Client) getAccept(ctx context.Context, rawURL, accept string) ([]byte, 
 	}
 	if c.skipsRobots(parsed.Hostname()) {
 		c.warnRobotsIgnored(ctx, parsed.Hostname())
-		if waitErr := c.wait(ctx, c.cfg.Delay); waitErr != nil {
+		if waitErr := c.waitHost(ctx, parsed.Host, c.cfg.Delay); waitErr != nil {
 			return nil, "", waitErr
 		}
 		return c.doRequest(ctx, rawURL, accept, parsed.Host)
@@ -222,7 +225,7 @@ func (c *Client) getAccept(ctx context.Context, rawURL, accept string) ([]byte, 
 	if rules.crawlDelay > delay {
 		delay = rules.crawlDelay
 	}
-	if waitErr := c.wait(ctx, delay); waitErr != nil {
+	if waitErr := c.waitHost(ctx, parsed.Host, delay); waitErr != nil {
 		return nil, "", waitErr
 	}
 	return c.doRequest(ctx, rawURL, accept, parsed.Host)
@@ -273,7 +276,7 @@ func (c *Client) getRaw(ctx context.Context, rawURL string) ([]byte, error) {
 	if deniedErr := c.hostDenied(parsed.Host); deniedErr != nil {
 		return nil, deniedErr
 	}
-	if waitErr := c.wait(ctx, c.cfg.Delay); waitErr != nil {
+	if waitErr := c.waitHost(ctx, parsed.Host, c.cfg.Delay); waitErr != nil {
 		return nil, waitErr
 	}
 	body, _, err := c.doRequest(ctx, rawURL, "application/json", parsed.Host)
@@ -494,6 +497,40 @@ func (c *Client) rememberRobots(ctx context.Context, host string, rules robotsRu
 func robotToken(userAgent string) string {
 	token := strings.SplitN(userAgent, "/", uaSplitParts)[0]
 	return strings.ToLower(strings.TrimSpace(token))
+}
+
+// waitHost enforces the per-host politeness delay: it sleeps only when host
+// was contacted less than delay ago, then stamps the contact. Requests to
+// different hosts may follow each other immediately; two requests to the same
+// host are always at least delay apart (plus jitter when sleeping). The stamp
+// is written even when the following request fails fast (e.g. budget), which
+// only ever adds extra caution.
+func (c *Client) waitHost(ctx context.Context, host string, delay time.Duration) error {
+	if wait := c.hostWait(host, delay); wait > 0 {
+		if err := c.wait(ctx, wait); err != nil {
+			return err
+		}
+	}
+	c.mu.Lock()
+	c.lastRequest[host] = c.now()
+	c.mu.Unlock()
+	return nil
+}
+
+// hostWait returns how long to wait before contacting host again, given the
+// last contact stamp and the required per-host delay.
+func (c *Client) hostWait(host string, delay time.Duration) time.Duration {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	last, ok := c.lastRequest[host]
+	if !ok {
+		return 0
+	}
+	remaining := delay - c.now().Sub(last)
+	if remaining < 0 {
+		return 0
+	}
+	return remaining
 }
 
 // wait sleeps for base plus a random jitter, honoring context cancellation.

@@ -601,3 +601,65 @@ func TestClientDeniedCountIgnoresOtherStatuses(t *testing.T) {
 		t.Errorf("expected 4 server hits, got %d", hits.Load())
 	}
 }
+
+func TestClientPerHostDelay(t *testing.T) {
+	t.Parallel()
+	newServer := func() *httptest.Server {
+		return httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, req *http.Request) {
+			if req.URL.Path == "/robots.txt" {
+				_, _ = writer.Write([]byte("User-agent: *\nAllow: /\n"))
+				return
+			}
+			_, _ = writer.Write([]byte("ok"))
+		}))
+	}
+	server1 := newServer()
+	defer server1.Close()
+	server2 := newServer()
+	defer server2.Close()
+
+	const delay = 300 * time.Millisecond
+	now := time.Date(2026, 2, 5, 12, 0, 0, 0, time.UTC)
+	clock := func() time.Time { return now }
+	store := storage.NewWithClock(t.TempDir(), fixedNow)
+	cfg := testCrawlConfig()
+	cfg.Delay = delay
+	cfg.Jitter = 0
+	client := crawler.NewClientWithCache(cfg, testLogger(), "http", store, clock)
+
+	// Warm up the in-memory robots cache for both hosts, letting the fake
+	// clock advance past the delay between contacts.
+	if _, err := client.GetText(context.Background(), server1.URL+"/api"); err != nil {
+		t.Fatalf("warmup 1 failed: %v", err)
+	}
+	now = now.Add(time.Second)
+	if _, err := client.GetText(context.Background(), server2.URL+"/api"); err != nil {
+		t.Fatalf("warmup 2 failed: %v", err)
+	}
+	now = now.Add(time.Second)
+
+	// Same host with the delay elapsed: no wait.
+	start := time.Now()
+	if _, err := client.GetText(context.Background(), server1.URL+"/api"); err != nil {
+		t.Fatalf("request failed: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > delay/2 {
+		t.Errorf("expected no wait after delay elapsed, took %v", elapsed)
+	}
+	// Same host immediately again (clock frozen): full per-host delay.
+	start = time.Now()
+	if _, err := client.GetText(context.Background(), server1.URL+"/api"); err != nil {
+		t.Fatalf("request failed: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed < delay {
+		t.Errorf("expected full per-host delay, took %v", elapsed)
+	}
+	// Different host with its delay elapsed: no wait.
+	start = time.Now()
+	if _, err := client.GetText(context.Background(), server2.URL+"/api"); err != nil {
+		t.Fatalf("request failed: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > delay/2 {
+		t.Errorf("expected no wait for other host, took %v", elapsed)
+	}
+}

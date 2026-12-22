@@ -251,9 +251,13 @@ invalid or negative values fall back to the defaults in `internal/config`.
     WARN level (`robots.txt ignored for own instance`) so it stays visible in
     logs. Every other instance is always checked — this exception must never
     be widened to other hosts.
-- **Delays between requests**: `CRAWL_DELAY_SECONDS` + `CRAWL_JITTER_SECONDS`
-  (defaults 3s + 2s); identify ourselves with a descriptive `User-Agent`
-  (`CRAWL_USER_AGENT`) including a contact.
+- **Per-host delays between requests**: at least `CRAWL_DELAY_SECONDS` +
+  jitter (`CRAWL_JITTER_SECONDS`, defaults 3s + 2s) between any two requests
+  to the **same** host; requests to different hosts may follow immediately.
+  A robots.txt `Crawl-delay` raises the delay for that host. The extra
+  `CRAWL_BETWEEN_INSTANCES_SECONDS` pause between instances is unchanged.
+  Identify ourselves with a descriptive `User-Agent`
+  (`CRAWL_USER_AGENT`, default from `internal/version`) including a contact.
 - **Max 10 users** profiled per instance per run (`CRAWL_MAX_USERS_PER_INSTANCE`).
   **Never paginate** — first page of any list endpoint only
   (`CRAWL_STATUSES_PER_USER`, `CRAWL_CONNECTIONS_PER_USER`).

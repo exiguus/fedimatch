@@ -321,6 +321,15 @@ change. In short:
   the TTL at the start of each crawl run, before the queue is built.
   `storage.PruneExpiredStubs` deletes conservatively: crawled profiles are
   never touched and stubs with a missing/unparseable `first_seen` are kept.
+- **Per-host delay scheduling (step 2)**: the client formerly slept
+  `CRAWL_DELAY_SECONDS` + jitter before *every* request, so an 8-minute run
+  was almost pure sleep. Now `waitHost`/`hostWait` track the last contact
+  per host (`lastRequest` map) and sleep only the remaining per-host delay;
+  first contact with a host and requests to other hosts proceed immediately.
+  Two requests to the same host stay at least the delay apart (robots
+  crawl-delay raises it); the between-instances pause is unchanged. Note:
+  with the serial runner this saves roughly one delay per distinct host per
+  run; the multiplicative win requires cross-host concurrency (queued).
 
 ## 8. Status
 
