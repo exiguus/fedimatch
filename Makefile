@@ -1,4 +1,4 @@
-.PHONY: all lint test build docker secrets-scan run data-dir docker-run docker-run-direct pipeline notify profile dict-update
+.PHONY: all lint test fuzz build docker secrets-scan run data-dir docker-run docker-run-direct pipeline notify profile dict-update
 
 # Default: run lint, tests, secret scan and build
 all: lint test secrets-scan build
@@ -8,6 +8,17 @@ lint:
 
 test:
 	go test ./... -v
+
+# Fuzz each parser target briefly. The seed corpora always run with
+# make test; this target additionally mutates inputs for the given time.
+# go test accepts only one -fuzz pattern per run, hence one line per target.
+# Longer session: go test ./internal/crawler/ -fuzz=FuzzExtractTags -fuzztime=10m
+fuzz:
+	go test ./internal/crawler/ -run=FuzzParseRobots -fuzz=FuzzParseRobots -fuzztime=30s
+	go test ./internal/crawler/ -run=FuzzExtractTags -fuzz=FuzzExtractTags -fuzztime=30s
+	go test ./internal/crawler/ -run=FuzzProfileNote -fuzz=FuzzProfileNote -fuzztime=30s
+	go test ./internal/crawler/ -run=FuzzStatusContent -fuzz=FuzzStatusContent -fuzztime=30s
+	go test ./internal/storage/ -run=FuzzSplitMarkdown -fuzz=FuzzSplitMarkdown -fuzztime=30s
 
 # Scan git history for accidentally committed secrets.
 # Install: go install github.com/zricethezav/gitleaks/v8@latest

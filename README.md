@@ -222,9 +222,16 @@ containers via `docker compose run --rm --no-deps`.
 ```bash
 make test         # go test ./... -v
 make lint         # golangci-lint (strict config in .golangci.yml)
+make fuzz         # briefly fuzz the robots/microformats/frontmatter parsers
 make secrets-scan # gitleaks: scan git history for leaked secrets
 make all          # lint + test + secrets-scan + build
 ```
+
+The fuzz targets' seed corpora run with every `make test`. The sitegen
+golden test compares the whole generated site byte-for-byte against
+`internal/sitegen/testdata/golden/` — after an intentional template, CSS or
+version change, regenerate with
+`GOLDEN_UPDATE=1 go test ./internal/sitegen/ -run TestGoldenSite`.
 
 ## HTTP endpoints
 

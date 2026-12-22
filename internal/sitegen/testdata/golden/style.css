@@ -1,0 +1,55 @@
+:root {
+  --bg: #fdfdfd;
+  --fg: #1c1c1c;
+  --accent: #2b6cb0;
+  --border: #d8d8d8;
+  --card: #f4f6f8;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  background: var(--bg);
+  color: var(--fg);
+  line-height: 1.5;
+}
+header {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1rem;
+  align-items: baseline;
+  padding: 0.8rem 1.2rem;
+  border-bottom: 1px solid var(--border);
+}
+header .brand { font-weight: 700; font-size: 1.2rem; color: var(--accent); text-decoration: none; }
+nav a { margin-right: 0.8rem; color: var(--accent); text-decoration: none; }
+nav a:hover { text-decoration: underline; }
+main { max-width: 75rem; margin: 0 auto; padding: 1.2rem; overflow-x: auto; }
+footer { padding: 1rem 1.2rem; border-top: 1px solid var(--border); color: #666; font-size: 0.85rem; }
+table { border-collapse: collapse; width: 100%; margin: 0.8rem 0; }
+th, td { border: 1px solid var(--border); padding: 0.4rem 0.6rem; text-align: left;
+  vertical-align: top; overflow-wrap: break-word; }
+td.chips { overflow-wrap: anywhere; }
+th { background: var(--card); }
+.card { background: var(--card); border: 1px solid var(--border); border-radius: 6px; padding: 0.8rem 1rem; margin: 1rem 0; }
+.tag {
+  display: inline-block;
+  background: #e2e8f0;
+  border-radius: 4px;
+  padding: 0 0.4rem;
+  margin: 0.1rem;
+  font-size: 0.85rem;
+}
+.bio { margin: 0.6rem 0; }
+img.avatar { width: 6rem; height: 6rem; object-fit: cover; border-radius: 8px;
+  border: 1px solid var(--border); margin: 0.4rem 0; }
+a { color: var(--accent); }
+code { background: var(--card); padding: 0 0.3rem; border-radius: 3px; }
+pre { background: var(--card); border: 1px solid var(--border); border-radius: 6px; padding: 0.8rem; overflow-x: auto; }
+tr.topmatch { background: #fff3cd; }
+p.topmatch { background: #fff3cd; padding: 0.3rem 0.5rem; border-radius: 4px; display: inline-block; }
+ul.taglist { margin: 0.4rem 0; padding-left: 1.4rem; }
+ul.taglist li { margin: 0.15rem 0; }
+/* Charts render at natural size and scroll instead of being downscaled. */
+.mermaid { overflow-x: auto; }
+.mermaid svg { max-width: none !important; }

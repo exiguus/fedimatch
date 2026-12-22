@@ -218,7 +218,16 @@ Enforced by `.golangci.yml` (very strict — run `make lint` before finishing):
   `export_test.go` for test-only exports.
 - No magic numbers (`mnd`) — use named constants.
 - Comments end with a period (`godot`); lines ≤ 120 chars (`golines`).
-- Tests live in separate `xxx_test` packages (`testpackage`).
+- Tests live in separate `xxx_test` packages (`testpackage`). The parsers
+  have fuzz targets (`FuzzParseRobots`, `FuzzExtractTags`, `FuzzProfileNote`,
+  `FuzzStatusContent` in `internal/crawler`, `FuzzSplitMarkdown` in
+  `internal/storage`); their seed corpora run with every `go test`, and
+  `make fuzz` additionally mutates inputs briefly per target (go test
+  accepts only one `-fuzz` pattern per run). `TestGoldenSite` in
+  `internal/sitegen` compares the whole generated site byte-for-byte against
+  `internal/sitegen/testdata/golden/`; after an intentional template, CSS,
+  fixture or version change regenerate with
+  `GOLDEN_UPDATE=1 go test ./internal/sitegen/ -run TestGoldenSite`.
 - Small, simple functions (`funlen` 100/50, `cyclop`, `gocognit` ≤ 20,
   `nestif`).
 - Wrap errors with `%w` (`errorlint`, `wrapcheck`); HTTP requests always

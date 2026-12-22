@@ -409,6 +409,23 @@ change. In short:
   export_test.go aliases): success/failure status contents, alert posted on
   failure, alert disabled, no credentials, usage error — all against a fake
   Bot API.
+- **Fuzz tests + golden sitegen test (step 8)**: the hand-written parser
+  tests only covered known inputs. Added native Go fuzz targets with seed
+  corpora — `FuzzParseRobots`, `FuzzExtractTags`, `FuzzProfileNote`,
+  `FuzzStatusContent` (crawler) and `FuzzSplitMarkdown` (storage) — with
+  real invariants (crawl delay never negative, tags non-empty/lowercased/
+  deduplicated, split errors always *FormatError). Seeds run with every
+  `go test`; `make fuzz` mutates briefly per target (one `-fuzz` pattern per
+  go test run). Brief fuzzing sessions (20-30s per target, up to ~700k
+  execs) found no crashes. Notable near-miss investigated: huge/NaN/Inf
+  crawl-delays overflow the float→time.Duration conversion to a negative
+  value, but `parseRobots` aggregates with max-from-zero so the negative
+  never surfaces — latent fragility, no live bug, left unchanged.
+  Additionally `TestGoldenSite` regenerates the whole site from a fixed
+  fixture (fixed clock/scores/breakdowns) and compares every file
+  byte-for-byte against `internal/sitegen/testdata/golden/` (17 files),
+  regenerable via `GOLDEN_UPDATE=1`; verified it fails on intentional drift
+  and passes after restore.
 
 ## 8. Status
 
