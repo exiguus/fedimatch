@@ -134,7 +134,7 @@ All core packages are implemented, tested and lint-clean:
 | `internal/cli/` | Subcommand dispatch, dotenv/config loading, logger setup. |
 | `internal/api/` | Wire types for the HTTP API. |
 | `internal/config/` | Dotenv loader, `Load()` with all limits, defaults, hard caps, trusted proxies, own-domain derivation. |
-| `internal/crawler/` | Polite client, robots.txt parser, Mastodon API, crawl runner, microformats parser (h-card/e-content/rel="tag"). |
+| `internal/crawler/` | Polite client (`client.go`), robots.txt parser (`robots.go`), Mastodon API (`mastodon.go`), crawl run orchestration (`crawl.go`), queue building (`queue.go`), per-instance crawling (`instance.go`), per-user profiling (`user.go`), microformats parser (`microformats.go`). |
 | `internal/handler/` | HTTP handlers, client IP extraction, static site serving. |
 | `internal/maps/` | Fediverse map markdown generation. |
 | `internal/matching/` | User-to-owner scoring and latest-matches file. |

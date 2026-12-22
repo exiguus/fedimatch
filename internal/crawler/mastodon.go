@@ -353,3 +353,10 @@ func mergeStrings(existing, additional []string) []string {
 	}
 	return merged
 }
+
+// Mastodon software name and connection storage cap shared by the API
+// client and the crawl runner.
+const (
+	softwareMastodon     = "mastodon"
+	maxStoredConnections = 50
+)

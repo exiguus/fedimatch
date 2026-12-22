@@ -443,6 +443,19 @@ change. In short:
   Over-deep markup degrades gracefully: tags beyond the cap are not
   extracted, an over-deep profile note passes the fragment through
   unchanged, an over-deep e-content renders as an empty segment.
+- **Crawl runner file split (step 9)**: `internal/crawler/crawl.go` had grown
+  to 1137 lines and is now split by concern into four files — a pure code
+  move, verified line-for-line identical (1039 moved lines diffed verbatim,
+  const values unchanged, full test suite + race + lint green before and
+  after): `crawl.go` (229 lines, run orchestration: `Runner`, worker pool,
+  `Report`, `crawlJobs`, `parseTimeStr`), `queue.go` (158, candidate
+  collection from stored instances/owner network/user homes, blacklist and
+  recrawl filtering, sorting), `instance.go` (333, per-instance crawl:
+  robots check, instance info, peers, directory, instance profile body) and
+  `user.go` (467, per-user profiling: avatars, statuses, connections,
+  interest vectors, user profile body). Constants moved to their consuming
+  files; `softwareMastodon` and `maxStoredConnections` moved to
+  `mastodon.go`, where they are used.
 
 ## 8. Status
 
