@@ -330,6 +330,16 @@ change. In short:
   crawl-delay raises it); the between-instances pause is unchanged. Note:
   with the serial runner this saves roughly one delay per distinct host per
   run; the multiplicative win requires cross-host concurrency (queued).
+- **Cross-host concurrency (step 3)**: `CRAWL_MAX_CONCURRENT_INSTANCES`
+  (default 3, hard cap 5) lets a worker pool crawl different instances in
+  parallel. Per-host politeness is preserved by a per-host lock around
+  wait + request (robots.txt fetch included, so fetch-once per run still
+  holds); budget reservation became atomic (`takeBudget`); each worker keeps
+  its own `Report`, merged after the WaitGroup; `WriteMarkdown` now uses
+  unique temp files + atomic rename so concurrent same-path writes cannot
+  collide; avatar fetch-once got a mutex with double-check. Verified with
+  `go test -race` (clean) plus timing tests: same-host requests serialize,
+  different-host requests parallelize, concurrent budget never overspends.
 
 ## 8. Status
 

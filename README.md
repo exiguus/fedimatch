@@ -173,8 +173,13 @@ containers via `docker compose run --rm --no-deps`.
   requests to the **same** host (robots crawl-delay raises it); requests to
   different hosts may follow immediately. Descriptive `User-Agent`, per-run
   request budget, backoff on HTTP 429.
-- Hard caps in code: **max 10 instances per run, max 10 users per instance**,
-  never paginate (first page only). Configuration can lower, never raise them.
+- Hard caps in code: **max 10 instances per run, max 10 users per instance,
+  max 5 concurrent instances**, never paginate (first page only).
+  Configuration can lower, never raise them.
+- **Cross-host concurrency** (`CRAWL_MAX_CONCURRENT_INSTANCES`, default 3):
+  instances are crawled in parallel by a worker pool, but requests to the
+  same host always stay serial — per-host politeness is unchanged, only
+  different hosts are contacted at the same time.
 - Instances are recrawled at most once per `CRAWL_RECRAWL_HOURS` (default 7 days).
 - **Fetch-once caching** (`CRAWL_CACHE_TTL_HOURS`, default 4 weeks): per run,
   each robots.txt (per host) and each profile picture (per URL) is fetched at

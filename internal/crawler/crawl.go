@@ -8,6 +8,8 @@ import (
 	"mime"
 	"sort"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/exiguus/fedimatch/internal/config"
@@ -47,6 +49,17 @@ type Report struct {
 	Notes            []string
 }
 
+// merge adds another worker's report into this one (used after the
+// concurrent workers finish).
+func (r *Report) merge(other *Report) {
+	r.InstancesVisited += other.InstancesVisited
+	r.InstancesSkipped += other.InstancesSkipped
+	r.UsersSeen += other.UsersSeen
+	r.ProfilesWritten += other.ProfilesWritten
+	r.StubsCreated += other.StubsCreated
+	r.Notes = append(r.Notes, other.Notes...)
+}
+
 // queueEntry is a crawl candidate instance.
 type queueEntry struct {
 	domain      string
@@ -62,6 +75,7 @@ type Runner struct {
 	logger          *slog.Logger
 	now             func() time.Time
 	builder         *textvec.Builder
+	avatarMu        sync.Mutex
 	avatarAttempted map[string]avatarResult
 }
 
@@ -88,6 +102,7 @@ func NewRunnerWithClient(
 		logger:          logger,
 		now:             now,
 		builder:         textvec.NewBuilderWithExtraDir(cfg.Text.ExtraStopwords, cfg.Text.DictDir),
+		avatarMu:        sync.Mutex{},
 		avatarAttempted: make(map[string]avatarResult),
 	}
 }
@@ -115,32 +130,36 @@ func (r *Runner) Run(ctx context.Context) (Report, error) {
 	if err != nil {
 		return report, fmt.Errorf("build crawl queue: %w", err)
 	}
+	workers := min(r.cfg.Crawl.MaxConcurrentInstances, len(queue))
+	if workers < 1 {
+		workers = 1
+	}
 	r.logger.InfoContext(ctx, "crawl run started",
 		slog.Int("instances_queued", len(queue)),
+		slog.Int("workers", workers),
 		slog.Int("budget", r.client.BudgetLeft()))
-	for _, entry := range queue {
-		if r.client.BudgetLeft() <= 0 {
-			report.Notes = append(report.Notes, "request budget exhausted")
-			break
-		}
-		crawlErr := r.crawlInstance(ctx, entry.domain, &report)
-		if crawlErr != nil {
-			var budgetErr *BudgetExhaustedError
-			var rateErr *RateLimitedError
-			switch {
-			case errors.As(crawlErr, &budgetErr):
-				report.Notes = append(report.Notes, "request budget exhausted")
-				return report, nil
-			case errors.As(crawlErr, &rateErr):
-				report.Notes = append(report.Notes, "rate limited, aborting run gently")
-				return report, nil
-			default:
-				report.Notes = append(report.Notes, fmt.Sprintf("%s: %v", entry.domain, crawlErr))
-			}
-		}
-		if waitErr := r.client.wait(ctx, r.cfg.Crawl.BetweenInstances); waitErr != nil {
-			return report, fmt.Errorf("wait between instances: %w", waitErr)
-		}
+	jobs := &crawlJobs{
+		queue:   queue,
+		next:    atomic.Int32{},
+		abort:   atomic.Bool{},
+		runErr:  nil,
+		errOnce: sync.Once{},
+	}
+	reports := make([]Report, workers)
+	var group sync.WaitGroup
+	for w := range workers {
+		group.Add(1)
+		go func() {
+			defer group.Done()
+			r.worker(ctx, jobs, &reports[w])
+		}()
+	}
+	group.Wait()
+	for w := range reports {
+		report.merge(&reports[w])
+	}
+	if jobs.runErr != nil {
+		return report, jobs.runErr
 	}
 	r.logger.InfoContext(ctx, "crawl run finished",
 		slog.Int("visited", report.InstancesVisited),
@@ -148,6 +167,81 @@ func (r *Runner) Run(ctx context.Context) (Report, error) {
 		slog.Int("users_seen", report.UsersSeen),
 		slog.Int("profiles_written", report.ProfilesWritten))
 	return report, nil
+}
+
+// crawlJobs shares the work distribution state between the worker
+// goroutines of one crawl run.
+type crawlJobs struct {
+	queue   []queueEntry
+	next    atomic.Int32
+	abort   atomic.Bool
+	runErr  error
+	errOnce sync.Once
+}
+
+// take returns the next queue entry, or false when the queue is empty or
+// the run is aborting.
+func (j *crawlJobs) take() (queueEntry, bool) {
+	if j.abort.Load() {
+		return queueEntry{domain: "", lastCrawled: time.Time{}, links: 0}, false
+	}
+	idx := int(j.next.Add(1)) - 1
+	if idx >= len(j.queue) {
+		return queueEntry{domain: "", lastCrawled: time.Time{}, links: 0}, false
+	}
+	return j.queue[idx], true
+}
+
+// fail records the first run-level error and stops the workers.
+func (j *crawlJobs) fail(err error) {
+	j.errOnce.Do(func() { j.runErr = err })
+	j.abort.Store(true)
+}
+
+// worker processes queue entries until the queue is empty or the run aborts.
+// Each worker keeps its own report; Run merges them after the WaitGroup.
+func (r *Runner) worker(ctx context.Context, jobs *crawlJobs, local *Report) {
+	first := true
+	for {
+		entry, ok := jobs.take()
+		if !ok {
+			return
+		}
+		if r.client.BudgetLeft() <= 0 {
+			local.Notes = append(local.Notes, "request budget exhausted")
+			jobs.abort.Store(true)
+			return
+		}
+		if !first {
+			if waitErr := r.client.wait(ctx, r.cfg.Crawl.BetweenInstances); waitErr != nil {
+				jobs.fail(fmt.Errorf("wait between instances: %w", waitErr))
+				return
+			}
+		}
+		first = false
+		r.crawlOne(ctx, entry.domain, local, jobs)
+	}
+}
+
+// crawlOne crawls one instance and classifies errors: budget and rate-limit
+// errors abort the run gently, others are noted and the run continues.
+func (r *Runner) crawlOne(ctx context.Context, domain string, local *Report, jobs *crawlJobs) {
+	crawlErr := r.crawlInstance(ctx, domain, local)
+	if crawlErr == nil {
+		return
+	}
+	var budgetErr *BudgetExhaustedError
+	var rateErr *RateLimitedError
+	switch {
+	case errors.As(crawlErr, &budgetErr):
+		local.Notes = append(local.Notes, "request budget exhausted")
+		jobs.abort.Store(true)
+	case errors.As(crawlErr, &rateErr):
+		local.Notes = append(local.Notes, "rate limited, aborting run gently")
+		jobs.abort.Store(true)
+	default:
+		local.Notes = append(local.Notes, fmt.Sprintf("%s: %v", domain, crawlErr))
+	}
 }
 
 // candidateMap collects crawl candidate instances by domain.
@@ -594,10 +688,20 @@ func (r *Runner) refreshAvatar(ctx context.Context, user *model.User, avatarURL 
 	if r.avatarFresh(user) {
 		return
 	}
+	r.avatarMu.Lock()
 	result, attempted := r.avatarAttempted[avatarURL]
+	r.avatarMu.Unlock()
 	if !attempted {
 		result = r.fetchAvatar(ctx, avatarURL)
-		r.avatarAttempted[avatarURL] = result
+		r.avatarMu.Lock()
+		// Double-check: a concurrent worker may have fetched the same URL
+		// while this one was waiting on the per-host lock.
+		if existing, ok := r.avatarAttempted[avatarURL]; ok {
+			result = existing
+		} else {
+			r.avatarAttempted[avatarURL] = result
+		}
+		r.avatarMu.Unlock()
 	}
 	if result.err != nil {
 		if isHostDenied(result.err) {

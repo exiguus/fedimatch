@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -35,6 +36,7 @@ func testCrawlConfig() config.CrawlConfig {
 		CacheTTL:                0,
 		MaxDeniedPerHost:        3,
 		StubTTL:                 0,
+		MaxConcurrentInstances:  1,
 		StatusesPerUser:         5,
 		ConnectionsPerUser:      5,
 		MaxStoredPeers:          50,
@@ -661,5 +663,110 @@ func TestClientPerHostDelay(t *testing.T) {
 	}
 	if elapsed := time.Since(start); elapsed > delay/2 {
 		t.Errorf("expected no wait for other host, took %v", elapsed)
+	}
+}
+
+func TestClientConcurrentHostLocking(t *testing.T) {
+	t.Parallel()
+	const latency = 250 * time.Millisecond
+	newServer := func() *httptest.Server {
+		return httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, req *http.Request) {
+			if req.URL.Path == "/robots.txt" {
+				_, _ = writer.Write([]byte("User-agent: *\nAllow: /\n"))
+				return
+			}
+			time.Sleep(latency)
+			_, _ = writer.Write([]byte("ok"))
+		}))
+	}
+	server1 := newServer()
+	defer server1.Close()
+	server2 := newServer()
+	defer server2.Close()
+	client := newTestClient(t, nil)
+
+	// Warm up the robots cache so only the API requests are measured.
+	for _, server := range []*httptest.Server{server1, server2} {
+		if _, err := client.GetText(context.Background(), server.URL+"/api"); err != nil {
+			t.Fatalf("warmup failed: %v", err)
+		}
+	}
+
+	// Two concurrent requests to the SAME host must serialize.
+	start := time.Now()
+	var group sync.WaitGroup
+	for range 2 {
+		group.Add(1)
+		go func() {
+			defer group.Done()
+			_, _ = client.GetText(context.Background(), server1.URL+"/api")
+		}()
+	}
+	group.Wait()
+	if elapsed := time.Since(start); elapsed < 2*latency {
+		t.Errorf("same-host requests must serialize, took %v", elapsed)
+	}
+
+	// Two concurrent requests to DIFFERENT hosts run in parallel.
+	start = time.Now()
+	group.Add(2)
+	go func() {
+		defer group.Done()
+		_, _ = client.GetText(context.Background(), server1.URL+"/api")
+	}()
+	go func() {
+		defer group.Done()
+		_, _ = client.GetText(context.Background(), server2.URL+"/api")
+	}()
+	group.Wait()
+	if elapsed := time.Since(start); elapsed >= 2*latency {
+		t.Errorf("different-host requests should run in parallel, took %v", elapsed)
+	}
+}
+
+func TestClientConcurrentBudgetAtomic(t *testing.T) {
+	t.Parallel()
+	const hosts = 5
+	servers := make([]*httptest.Server, 0, hosts)
+	for range hosts {
+		server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, req *http.Request) {
+			if req.URL.Path == "/robots.txt" {
+				_, _ = writer.Write([]byte("User-agent: *\nAllow: /\n"))
+				return
+			}
+			_, _ = writer.Write([]byte("ok"))
+		}))
+		defer server.Close()
+		servers = append(servers, server)
+	}
+	// Warmup consumes 2 per host (robots + api), leaving exactly 2.
+	client := newTestClient(t, func(cfg *config.CrawlConfig) { cfg.RequestBudget = 2*hosts + 2 })
+	for _, server := range servers {
+		if _, err := client.GetText(context.Background(), server.URL+"/api"); err != nil {
+			t.Fatalf("warmup failed: %v", err)
+		}
+	}
+	if left := client.BudgetLeft(); left != 2 {
+		t.Fatalf("expected budget 2 after warmup, got %d", left)
+	}
+
+	// Five concurrent requests (robots cached) compete for the last 2.
+	var successes atomic.Int32
+	var group sync.WaitGroup
+	for _, server := range servers {
+		group.Add(1)
+		go func() {
+			defer group.Done()
+			if _, err := client.GetText(context.Background(), server.URL+"/api"); err == nil {
+				successes.Add(1)
+			}
+		}()
+	}
+	group.Wait()
+	if got := successes.Load(); got != 2 {
+		t.Errorf("expected exactly 2 successes, got %d", got)
+	}
+	if left := client.BudgetLeft(); left != 0 {
+		t.Errorf("expected budget 0, got %d", left)
 	}
 }

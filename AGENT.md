@@ -258,6 +258,13 @@ invalid or negative values fall back to the defaults in `internal/config`.
   `CRAWL_BETWEEN_INSTANCES_SECONDS` pause between instances is unchanged.
   Identify ourselves with a descriptive `User-Agent`
   (`CRAWL_USER_AGENT`, default from `internal/version`) including a contact.
+- **Cross-host concurrency** (`CRAWL_MAX_CONCURRENT_INSTANCES`, default 3,
+  hard-capped at 5): a worker pool crawls instances in parallel. Requests to
+  the **same** host always stay serial (per-host lock around wait +
+  request, robots.txt fetch included), so per-host politeness is unchanged —
+  only different hosts are contacted in parallel. Budget reservation is
+  atomic (`takeBudget`); each worker keeps its own report, merged after the
+  run; markdown writes use unique temp files + atomic rename.
 - **Max 10 users** profiled per instance per run (`CRAWL_MAX_USERS_PER_INSTANCE`).
   **Never paginate** — first page of any list endpoint only
   (`CRAWL_STATUSES_PER_USER`, `CRAWL_CONNECTIONS_PER_USER`).
@@ -290,8 +297,9 @@ invalid or negative values fall back to the defaults in `internal/config`.
   retries. Only 401/403 count; 429 (rate limit) and 5xx keep their own
   handling.
 - The 10/10 limits are **hard caps enforced in code**
-  (`config.HardCapInstancesPerRun`, `config.HardCapUsersPerInstance`):
-  configuration may lower them, never raise them above 10/10.
+  (`config.HardCapInstancesPerRun`, `config.HardCapUsersPerInstance`,
+  `config.HardCapConcurrentInstances` = 5): configuration may lower them,
+  never raise them above 10/10/5.
 - **Instance blacklist** (`CRAWL_INSTANCE_BLACKLIST`, comma-separated domain
   suffixes): an entry matches the domain itself **and all its subdomains**
   (`trolls.example` blocks `32903.trolls.example`). Enforced in

@@ -99,6 +99,7 @@ type Client struct {
 	deniedCount   map[string]int
 	deniedHosts   map[string]bool
 	lastRequest   map[string]time.Time
+	hostLocks     map[string]*sync.Mutex
 	robotsStore   *storage.Store
 	now           func() time.Time
 }
@@ -125,6 +126,7 @@ func NewClientWithScheme(cfg config.CrawlConfig, logger *slog.Logger, scheme str
 		deniedCount:   make(map[string]int),
 		deniedHosts:   make(map[string]bool),
 		lastRequest:   make(map[string]time.Time),
+		hostLocks:     make(map[string]*sync.Mutex),
 		robotsStore:   nil,
 		now:           time.Now,
 	}
@@ -209,6 +211,8 @@ func (c *Client) getAccept(ctx context.Context, rawURL, accept string) ([]byte, 
 	}
 	if c.skipsRobots(parsed.Hostname()) {
 		c.warnRobotsIgnored(ctx, parsed.Hostname())
+		unlock := c.lockHost(parsed.Host)
+		defer unlock()
 		if waitErr := c.waitHost(ctx, parsed.Host, c.cfg.Delay); waitErr != nil {
 			return nil, "", waitErr
 		}
@@ -225,6 +229,8 @@ func (c *Client) getAccept(ctx context.Context, rawURL, accept string) ([]byte, 
 	if rules.crawlDelay > delay {
 		delay = rules.crawlDelay
 	}
+	unlock := c.lockHost(parsed.Host)
+	defer unlock()
 	if waitErr := c.waitHost(ctx, parsed.Host, delay); waitErr != nil {
 		return nil, "", waitErr
 	}
@@ -287,7 +293,7 @@ func (c *Client) getRaw(ctx context.Context, rawURL string) ([]byte, error) {
 // status codes. It returns the response body and Content-Type. host is the
 // URL's host (with port), used for the access-denied circuit breaker.
 func (c *Client) doRequest(ctx context.Context, rawURL, accept, host string) ([]byte, string, error) {
-	if budgetErr := c.checkBudget(); budgetErr != nil {
+	if budgetErr := c.takeBudget(); budgetErr != nil {
 		return nil, "", budgetErr
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
@@ -301,7 +307,6 @@ func (c *Client) doRequest(ctx context.Context, rawURL, accept, host string) ([]
 		return nil, "", fmt.Errorf("GET %s: %w", rawURL, err)
 	}
 	defer resp.Body.Close()
-	c.consumeBudget()
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
 		if deniedErr := c.recordDenied(ctx, host); deniedErr != nil {
 			return nil, "", deniedErr
@@ -331,6 +336,23 @@ func (c *Client) hostDenied(host string) error {
 		return &HostDeniedError{Host: host}
 	}
 	return nil
+}
+
+// lockHost acquires the per-host request lock and returns its unlock
+// function. Requests to the same host are serialized (wait plus request);
+// different hosts proceed in parallel. Never hold it while calling robotsFor:
+// robotsFor takes the same lock itself, and the two acquisitions are always
+// sequential, never nested.
+func (c *Client) lockHost(host string) func() {
+	c.mu.Lock()
+	lock, ok := c.hostLocks[host]
+	if !ok {
+		lock = &sync.Mutex{}
+		c.hostLocks[host] = lock
+	}
+	c.mu.Unlock()
+	lock.Lock()
+	return lock.Unlock
 }
 
 // recordDenied counts one access-denied response for host. Once
@@ -365,6 +387,10 @@ func (c *Client) recordDenied(ctx context.Context, host string) error {
 // missing robots.txt (any 4xx except 429) means everything is allowed and is
 // not persisted.
 func (c *Client) robotsFor(ctx context.Context, host string) (robotsRules, error) {
+	// The per-host lock covers the whole check-fetch-remember sequence so a
+	// concurrent run never fetches the same robots.txt twice.
+	unlock := c.lockHost(host)
+	defer unlock()
 	c.mu.Lock()
 	rules, ok := c.robotsCache[host]
 	failedErr, failed := c.robotsFailed[host]
@@ -564,19 +590,14 @@ func sleepCtx(ctx context.Context, d time.Duration) error {
 	}
 }
 
-// checkBudget returns a BudgetExhaustedError when no requests are left.
-func (c *Client) checkBudget() error {
+// takeBudget atomically reserves one request from the per-run budget, so
+// concurrent workers can never overspend it.
+func (c *Client) takeBudget() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.budgetLeft <= 0 {
 		return &BudgetExhaustedError{}
 	}
-	return nil
-}
-
-// consumeBudget decrements the request budget by one.
-func (c *Client) consumeBudget() {
-	c.mu.Lock()
 	c.budgetLeft--
-	c.mu.Unlock()
+	return nil
 }

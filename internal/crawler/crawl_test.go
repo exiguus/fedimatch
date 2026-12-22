@@ -698,3 +698,40 @@ func TestCrawlPrunesExpiredStubs(t *testing.T) {
 		t.Errorf("expected crawled instance kept, got inst=%v err=%v", inst, lerr)
 	}
 }
+
+func TestCrawlConcurrentInstances(t *testing.T) {
+	t.Parallel()
+	domains := make([]string, 0, 3)
+	for range 3 {
+		server := fakeMastodon(t, "")
+		domains = append(domains, strings.TrimPrefix(server.URL, "http://"))
+	}
+	store := setupCrawlStore(t, domains[0])
+	for _, domain := range domains[1:] {
+		if _, _, err := store.EnsureInstanceStub(domain, model.ViaPeers); err != nil {
+			t.Fatalf("EnsureInstanceStub failed: %v", err)
+		}
+	}
+	cfg := testFullConfig()
+	cfg.Crawl.MaxInstancesPerRun = 10
+	cfg.Crawl.MaxConcurrentInstances = 3
+	cfg.Crawl.RequestBudget = 500
+	client := crawler.NewClientWithScheme(cfg.Crawl, testLogger(), "http")
+	runner := crawler.NewRunnerWithClient(cfg, store, testLogger(), client, fixedNow)
+	report, err := runner.Run(context.Background())
+	if err != nil {
+		t.Fatalf("Run failed: %v", err)
+	}
+	if report.InstancesVisited != 3 {
+		t.Errorf("expected 3 instances visited concurrently, got %+v", report)
+	}
+	for _, domain := range domains {
+		inst, _, lerr := store.LoadInstance(domain)
+		if lerr != nil || inst == nil {
+			t.Fatalf("LoadInstance(%s) failed: %v", domain, lerr)
+		}
+		if inst.CrawlStatus != model.StatusOK {
+			t.Errorf("expected %s crawled ok, got status %q notes %q", domain, inst.CrawlStatus, inst.Notes)
+		}
+	}
+}

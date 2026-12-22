@@ -261,12 +261,28 @@ func (s *Store) WriteMarkdown(path string, target any, body string) error {
 	if mkdirErr := os.MkdirAll(filepath.Dir(path), dirPerm); mkdirErr != nil {
 		return fmt.Errorf("mkdir for %s: %w", path, mkdirErr)
 	}
-	tmp := path + ".tmp"
-	if werr := os.WriteFile(tmp, []byte(buf.String()), filePerm); werr != nil {
-		return fmt.Errorf("write %s: %w", tmp, werr)
+	// Unique temp file per write: concurrent writers to the same path (e.g.
+	// two workers creating the same stub) cannot collide; the atomic rename
+	// keeps readers on complete files only.
+	tmp, terr := os.CreateTemp(filepath.Dir(path), ".fedimatch-*.tmp")
+	if terr != nil {
+		return fmt.Errorf("create temp for %s: %w", path, terr)
 	}
-	if rerr := os.Rename(tmp, path); rerr != nil {
-		return fmt.Errorf("rename %s: %w", tmp, rerr)
+	tmpName := tmp.Name()
+	defer func() { _ = os.Remove(tmpName) }()
+	if _, werr := tmp.WriteString(buf.String()); werr != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("write %s: %w", tmpName, werr)
+	}
+	if cerr := tmp.Chmod(filePerm); cerr != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("chmod %s: %w", tmpName, cerr)
+	}
+	if cerr := tmp.Close(); cerr != nil {
+		return fmt.Errorf("close %s: %w", tmpName, cerr)
+	}
+	if rerr := os.Rename(tmpName, path); rerr != nil {
+		return fmt.Errorf("rename %s: %w", tmpName, rerr)
 	}
 	return nil
 }

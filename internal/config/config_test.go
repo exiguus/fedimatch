@@ -21,6 +21,7 @@ func clearEnv(t *testing.T) {
 		"CRAWL_REQUEST_BUDGET", "CRAWL_RECRAWL_HOURS", "CRAWL_CACHE_TTL_HOURS", "CRAWL_STATUSES_PER_USER",
 		"CRAWL_MAX_DENIED_PER_HOST", "CRAWL_CONNECTIONS_PER_USER", "CRAWL_MAX_STORED_PEERS", "CRAWL_SKIP_BOTS",
 		"CRAWL_FETCH_CONNECTIONS", "CRAWL_TIMEOUT_SECONDS", "CRAWL_USER_AGENT", "CRAWL_STUB_TTL_DAYS",
+		"CRAWL_MAX_CONCURRENT_INSTANCES",
 		"CRAWL_IGNORE_ROBOTS_OWN_INSTANCE", "CRAWL_INSTANCE_BLACKLIST",
 		"PROFILE_STATUSES_LIMIT", "PROFILE_CONNECTIONS_LIMIT", "PROFILE_MAX_INTERESTS",
 		"PROFILE_CREATE_STUBS",
@@ -68,6 +69,9 @@ func TestLoadDefaults(t *testing.T) {
 	}
 	if cfg.Crawl.StubTTL != 30*24*time.Hour {
 		t.Errorf("StubTTL: expected 30 days, got %v", cfg.Crawl.StubTTL)
+	}
+	if cfg.Crawl.MaxConcurrentInstances != 3 {
+		t.Errorf("MaxConcurrentInstances: expected 3, got %d", cfg.Crawl.MaxConcurrentInstances)
 	}
 	if !cfg.Crawl.SkipBots || !cfg.Crawl.FetchConnections || !cfg.Profile.CreateStubs {
 		t.Errorf("expected boolean defaults to be true: %+v", cfg.Crawl)
@@ -211,7 +215,7 @@ func TestBlacklisted(t *testing.T) {
 		BetweenInstances: 0, RequestBudget: 0, RecrawlInterval: 0, CacheTTL: 0, MaxDeniedPerHost: 0, StatusesPerUser: 0,
 		ConnectionsPerUser: 0, MaxStoredPeers: 0, SkipBots: false, FetchConnections: false,
 		Timeout: 0, UserAgent: "", OwnDomain: "", IgnoreRobotsOwnInstance: false,
-		InstanceBlacklist: []string{"trolls.example"}, StubTTL: 0,
+		InstanceBlacklist: []string{"trolls.example"}, StubTTL: 0, MaxConcurrentInstances: 0,
 	}
 	tests := []struct {
 		name   string
@@ -240,7 +244,7 @@ func TestBlacklisted(t *testing.T) {
 		BetweenInstances: 0, RequestBudget: 0, RecrawlInterval: 0, CacheTTL: 0, MaxDeniedPerHost: 0, StatusesPerUser: 0,
 		ConnectionsPerUser: 0, MaxStoredPeers: 0, SkipBots: false, FetchConnections: false,
 		Timeout: 0, UserAgent: "", OwnDomain: "", IgnoreRobotsOwnInstance: false,
-		InstanceBlacklist: nil, StubTTL: 0,
+		InstanceBlacklist: nil, StubTTL: 0, MaxConcurrentInstances: 0,
 	}
 	if empty.Blacklisted("trolls.example") {
 		t.Errorf("empty blacklist must not match")

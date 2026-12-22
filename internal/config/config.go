@@ -16,8 +16,9 @@ import (
 // Hard caps for crawling gentleness (see AGENT.md). Configuration may lower
 // these limits, never raise them; Load() clamps the values accordingly.
 const (
-	HardCapInstancesPerRun  = 10
-	HardCapUsersPerInstance = 10
+	HardCapInstancesPerRun     = 10
+	HardCapUsersPerInstance    = 10
+	HardCapConcurrentInstances = 5
 )
 
 // Default values for all configuration keys. Empty, invalid or negative
@@ -38,6 +39,7 @@ const (
 	defaultCrawlCacheTTL       = 672 * time.Hour // 4 weeks
 	defaultCrawlMaxDenied      = 3
 	defaultCrawlStubTTL        = 30 * 24 * time.Hour // 30 days
+	defaultCrawlConcurrent     = 3
 	defaultCrawlStatuses       = 5
 	defaultCrawlConnections    = 5
 	defaultCrawlMaxPeers       = 50
@@ -100,7 +102,12 @@ type CrawlConfig struct {
 	// StubTTL is the age after which never-crawled stub profiles (users and
 	// instances) are deleted at the start of a crawl run. Zero disables
 	// pruning.
-	StubTTL                 time.Duration
+	StubTTL time.Duration
+	// MaxConcurrentInstances is the number of instances crawled in parallel.
+	// Requests to the same host stay serial regardless of this value; it only
+	// controls how many different hosts are contacted at once. Capped by
+	// HardCapConcurrentInstances.
+	MaxConcurrentInstances  int
 	StatusesPerUser         int
 	ConnectionsPerUser      int
 	MaxStoredPeers          int
@@ -161,6 +168,7 @@ func Load() (Config, error) {
 	// Hard caps: configuration may lower the gentleness limits, never raise them.
 	cfg.Crawl.MaxInstancesPerRun = min(cfg.Crawl.MaxInstancesPerRun, HardCapInstancesPerRun)
 	cfg.Crawl.MaxUsersPerInstance = min(cfg.Crawl.MaxUsersPerInstance, HardCapUsersPerInstance)
+	cfg.Crawl.MaxConcurrentInstances = min(cfg.Crawl.MaxConcurrentInstances, HardCapConcurrentInstances)
 
 	proxies, err := LoadTrustedProxies()
 	cfg.Web.TrustedProxies = proxies
@@ -220,6 +228,7 @@ func loadCrawl() CrawlConfig {
 		CacheTTL:                getHours("CRAWL_CACHE_TTL_HOURS", defaultCrawlCacheTTL),
 		MaxDeniedPerHost:        getInt("CRAWL_MAX_DENIED_PER_HOST", defaultCrawlMaxDenied),
 		StubTTL:                 getDays("CRAWL_STUB_TTL_DAYS", defaultCrawlStubTTL),
+		MaxConcurrentInstances:  getInt("CRAWL_MAX_CONCURRENT_INSTANCES", defaultCrawlConcurrent),
 		StatusesPerUser:         getInt("CRAWL_STATUSES_PER_USER", defaultCrawlStatuses),
 		ConnectionsPerUser:      getInt("CRAWL_CONNECTIONS_PER_USER", defaultCrawlConnections),
 		MaxStoredPeers:          getInt("CRAWL_MAX_STORED_PEERS", defaultCrawlMaxPeers),
