@@ -456,6 +456,17 @@ change. In short:
   interest vectors, user profile body). Constants moved to their consuming
   files; `softwareMastodon` and `maxStoredConnections` moved to
   `mastodon.go`, where they are used.
+- **Fuzz workflow (CI step)**: new `.github/workflows/fuzz.yml` runs real
+  mutational fuzzing of all five targets (`FuzzParseRobots`,
+  `FuzzExtractTags`, `FuzzProfileNote`, `FuzzStatusContent`,
+  `FuzzSplitMarkdown`) as a parallel matrix job — 30s smoke runs on push and
+  pull requests, a weekly long run (Mondays 03:00 UTC, 5m per target), and
+  manual dispatch with an adjustable `fuzz_time` input. Crashing inputs are
+  uploaded as workflow artifacts (`actions/upload-artifact@v7`) so a fuzz
+  failure is reproducible locally. Validated with actionlint (clean) and the
+  exact `go test -fuzz` command shape run locally. Action versions researched
+  current as of 2026-12-22 (checkout@v7, setup-go@v7 with `go-version-file:
+  go.mod`).
 
 ## 8. Status
 

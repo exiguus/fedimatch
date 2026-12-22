@@ -151,7 +151,7 @@ All core packages are implemented, tested and lint-clean:
 | `.env.example` | Committed sample of `.env` with placeholders — keep in sync. |
 | `Makefile`, `Dockerfile`, `docker-compose.yml` | Build/run tooling — keep updated when names change. |
 | `.golangci.yml` | Strict lint config — authoritative, see conventions below. |
-| `.github/workflows/` | CI: lint, test, gitleaks, image build, e2e, trivy, GHCR publish. |
+| `.github/workflows/` | CI: lint, test, gitleaks, image build, e2e, trivy, GHCR publish; `fuzz.yml` runs mutational fuzzing (30s smoke on push/PR, weekly long run, manual dispatch with adjustable fuzz time) and uploads crashing inputs as artifacts. |
 | `AGENT.md`, `PLAYBOOK.md`, `README.md` | Working agreement, mission/decision log, user docs. |
 | `docs/matching.md` | The matching algorithm reference — update with every algorithm change. |
 | `docs/library-decision.md` | Decision matrix for text/NLP libraries and the dictionary mechanism. |

@@ -1,0 +1,74 @@
+name: Fuzz
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    # Weekly long fuzzing run of all targets (Mondays 03:00 UTC).
+    - cron: "0 3 * * 1"
+  workflow_dispatch:
+    inputs:
+      fuzz_time:
+        description: "Fuzz time per target (Go duration, e.g. 30s, 5m, 30m)"
+        required: false
+        default: "5m"
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fuzz-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Manual dispatch input wins; the weekly schedule fuzzes longer,
+  # push and pull request runs are short smoke runs.
+  FUZZ_TIME: ${{ inputs.fuzz_time || (github.event_name == 'schedule' && '5m' || '30s') }}
+
+jobs:
+  fuzz:
+    name: Fuzz ${{ matrix.target }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      # One crashing target must not cancel the others.
+      fail-fast: false
+      matrix:
+        include:
+          - pkg: ./internal/crawler/
+            target: FuzzParseRobots
+          - pkg: ./internal/crawler/
+            target: FuzzExtractTags
+          - pkg: ./internal/crawler/
+            target: FuzzProfileNote
+          - pkg: ./internal/crawler/
+            target: FuzzStatusContent
+          - pkg: ./internal/storage/
+            target: FuzzSplitMarkdown
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Fuzz ${{ matrix.target }} for ${{ env.FUZZ_TIME }}
+        run: >-
+          go test ${{ matrix.pkg }}
+          -run=${{ matrix.target }}
+          -fuzz=${{ matrix.target }}
+          -fuzztime=${{ env.FUZZ_TIME }}
+
+      - name: Upload crashing inputs
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: fuzz-crashers-${{ matrix.target }}
+          path: |
+            internal/crawler/testdata/fuzz/
+            internal/storage/testdata/fuzz/
+          if-no-files-found: ignore
