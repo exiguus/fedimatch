@@ -8,11 +8,11 @@ on:
 
 permissions:
   contents: read
-  packages: write
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   call-reusable:
     uses: ./.github/workflows/reusable-build.yml
-    with:
-      publish: false
-      image_tags: fedimatch:ci

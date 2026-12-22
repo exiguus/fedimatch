@@ -467,6 +467,26 @@ change. In short:
   exact `go test -fuzz` command shape run locally. Action versions researched
   current as of 2026-12-22 (checkout@v7, setup-go@v7 with `go-version-file:
   go.mod`).
+- **CI workflow modernization (owner request)**: all workflows updated to
+  current action majors (versions researched 2026-12-22) and best
+  practices: checkout@v7, setup-go@v7 (`go-version-file: go.mod` instead of
+  a hardcoded version input; built-in module cache replaces the explicit
+  actions/cache step), golangci-lint-action@v9 as a single step (the action
+  lints itself — the old install-then-run split was redundant; linter still
+  pinned to v2.12.2 = local version), docker setup-qemu/setup-buildx/
+  login-action@v4, build-push-action@v7, trivy-action@v0.36.0 with pinned
+  trivy v0.77.0 (replaces `docker run trivy:0.44.0 ... || true`;
+  `exit-code: "0"` keeps the scan informational but explicit), gitleaks
+  pinned to v8.30.1 = local version instead of `@latest`. Hardening:
+  least-privilege permissions (ci.yml no longer grants `packages: write`
+  for a non-publishing run), `persist-credentials: false` on checkout,
+  concurrency groups (publish never cancels mid-flight), job timeouts,
+  `go test -race`. The e2e step was rewritten (curl `--retry` instead of a
+  log-grep loop, trap-based container cleanup, fixed local test tag instead
+  of expanding the newline-separated publish tag list) and verified
+  end-to-end against a locally built image (healthz + /api/v1/status pass);
+  actionlint is clean on all four workflows. Optional, not done: pinning
+  actions by commit SHA.
 
 ## 8. Status
 
