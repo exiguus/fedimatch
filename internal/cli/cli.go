@@ -70,10 +70,7 @@ func Main(args []string) int {
 	logger := newLogger()
 	loadEnvFile(logger)
 
-	cfg, err := config.Load()
-	if err != nil {
-		logger.Warn("failed to parse TRUSTED_PROXIES", slog.Any("err", err))
-	}
+	cfg := config.Load()
 
 	command := "serve"
 	if len(args) > 0 {
@@ -88,8 +85,9 @@ func Main(args []string) int {
 	defer stop()
 
 	store := storage.New(cfg.DataDir)
+	logConfigWarnings(ctx, command, logger)
 	started := time.Now()
-	runErr := dispatch(ctx, command, cfg, store, logger)
+	runErr := runCommand(ctx, command, cfg, store, logger)
 	for _, file := range store.CorruptFiles() {
 		logger.WarnContext(ctx, "quarantined corrupt markdown file",
 			slog.String("path", file.Path), slog.Any("err", file.Err))
@@ -189,6 +187,32 @@ func sendFailureAlert(
 		return
 	}
 	logger.InfoContext(ctx, "telegram failure alert sent", slog.String("command", result.Command))
+}
+
+// logConfigWarnings logs configuration problems that do not stop the command
+// (silent fallbacks to defaults, invalid settings the command does not use)
+// as warnings, so misconfiguration stays visible without breaking the run.
+func logConfigWarnings(ctx context.Context, command string, logger *slog.Logger) {
+	for _, warning := range config.FallbackWarnings(command) {
+		logger.WarnContext(ctx, "configuration warning", slog.Any("err", warning))
+	}
+}
+
+// runCommand validates the configuration for the given command and then
+// dispatches it. Validation failures are returned like any other command
+// failure so they are recorded in status.md and alerted on; unknown commands
+// pass validation and are reported by dispatch as usage errors.
+func runCommand(
+	ctx context.Context,
+	command string,
+	cfg config.Config,
+	store *storage.Store,
+	logger *slog.Logger,
+) error {
+	if err := cfg.Validate(command); err != nil {
+		return fmt.Errorf("invalid configuration: %w", err)
+	}
+	return dispatch(ctx, command, cfg, store, logger)
 }
 
 // dispatch runs a single subcommand.

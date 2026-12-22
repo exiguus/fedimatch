@@ -1,8 +1,6 @@
 package config_test
 
 import (
-	"os"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -37,10 +35,7 @@ func clearEnv(t *testing.T) {
 
 func TestLoadDefaults(t *testing.T) {
 	clearEnv(t)
-	cfg, err := config.Load()
-	if err != nil {
-		t.Fatalf("Load failed: %v", err)
-	}
+	cfg := config.Load()
 
 	if cfg.Web.Port != "8080" {
 		t.Errorf("Port: expected 8080, got %q", cfg.Web.Port)
@@ -107,10 +102,7 @@ func TestLoadOverrides(t *testing.T) {
 	t.Setenv("MATCH_MIN_SCORE", "0.25")
 	t.Setenv("CRAWL_USER_AGENT", "test-agent/1.0")
 
-	cfg, err := config.Load()
-	if err != nil {
-		t.Fatalf("Load failed: %v", err)
-	}
+	cfg := config.Load()
 
 	if cfg.Web.Port != "9090" {
 		t.Errorf("Port: expected 9090, got %q", cfg.Web.Port)
@@ -142,10 +134,7 @@ func TestLoadHardCaps(t *testing.T) {
 	t.Setenv("CRAWL_MAX_CONCURRENT_INSTANCES", "99")
 	t.Setenv("CRAWL_NETWORK_RETRIES", "99")
 
-	cfg, err := config.Load()
-	if err != nil {
-		t.Fatalf("Load failed: %v", err)
-	}
+	cfg := config.Load()
 	if cfg.Crawl.MaxInstancesPerRun != config.HardCapInstancesPerRun {
 		t.Errorf("expected clamp to %d, got %d",
 			config.HardCapInstancesPerRun, cfg.Crawl.MaxInstancesPerRun)
@@ -164,14 +153,34 @@ func TestLoadHardCaps(t *testing.T) {
 	}
 }
 
+func TestLoadNetworkRetriesZeroDisables(t *testing.T) {
+	clearEnv(t)
+	// Zero disables retries (documented in AGENT.md and .env.example).
+	t.Setenv("CRAWL_NETWORK_RETRIES", "0")
+	cfg := config.Load()
+	if cfg.Crawl.NetworkRetries != 0 {
+		t.Errorf("NetworkRetries: expected 0 (disabled), got %d", cfg.Crawl.NetworkRetries)
+	}
+	// Negative values still fall back to the default.
+	t.Setenv("CRAWL_NETWORK_RETRIES", "-1")
+	cfg = config.Load()
+	if cfg.Crawl.NetworkRetries != 2 {
+		t.Errorf("NetworkRetries: expected default 2 for negative value, got %d", cfg.Crawl.NetworkRetries)
+	}
+	// The hard cap still applies.
+	t.Setenv("CRAWL_NETWORK_RETRIES", "99")
+	cfg = config.Load()
+	if cfg.Crawl.NetworkRetries != config.HardCapNetworkRetries {
+		t.Errorf("NetworkRetries: expected hard cap %d, got %d",
+			config.HardCapNetworkRetries, cfg.Crawl.NetworkRetries)
+	}
+}
+
 func TestLoadOwnInstanceDomain(t *testing.T) {
 	clearEnv(t)
 	t.Setenv("FEDIMATCH_HANDLE", "@owner@home.example")
 
-	cfg, err := config.Load()
-	if err != nil {
-		t.Fatalf("Load failed: %v", err)
-	}
+	cfg := config.Load()
 	if cfg.Crawl.OwnDomain != "home.example" {
 		t.Errorf("OwnDomain: expected home.example, got %q", cfg.Crawl.OwnDomain)
 	}
@@ -184,10 +193,7 @@ func TestLoadOwnInstanceDomainInvalidHandle(t *testing.T) {
 	clearEnv(t)
 	t.Setenv("FEDIMATCH_HANDLE", "not-a-handle")
 
-	cfg, err := config.Load()
-	if err != nil {
-		t.Fatalf("Load failed: %v", err)
-	}
+	cfg := config.Load()
 	if cfg.Crawl.OwnDomain != "" {
 		t.Errorf("OwnDomain: expected empty for invalid handle, got %q", cfg.Crawl.OwnDomain)
 	}
@@ -201,10 +207,7 @@ func TestLoadInvalidValuesFallBack(t *testing.T) {
 	t.Setenv("CRAWL_SKIP_BOTS", "notabool")
 	t.Setenv("CRAWL_RECRAWL_HOURS", "-1")
 
-	cfg, err := config.Load()
-	if err != nil {
-		t.Fatalf("Load failed: %v", err)
-	}
+	cfg := config.Load()
 	if cfg.Crawl.Delay != 3*time.Second {
 		t.Errorf("Delay: expected default 3s, got %v", cfg.Crawl.Delay)
 	}
@@ -277,27 +280,8 @@ func TestLoadDictDir(t *testing.T) {
 	clearEnv(t)
 	dir := t.TempDir()
 	t.Setenv("TEXT_DICT_DIR", dir)
-	cfg, err := config.Load()
-	if err != nil {
-		t.Fatalf("Load failed: %v", err)
-	}
+	cfg := config.Load()
 	if cfg.Text.DictDir != dir {
 		t.Errorf("DictDir: expected %q, got %q", dir, cfg.Text.DictDir)
-	}
-}
-
-func TestLoadDictDirInvalid(t *testing.T) {
-	clearEnv(t)
-	file := filepath.Join(t.TempDir(), "words.txt")
-	if err := os.WriteFile(file, []byte("word\n"), 0o644); err != nil {
-		t.Fatalf("write file: %v", err)
-	}
-	t.Setenv("TEXT_DICT_DIR", file)
-	if _, err := config.Load(); err == nil {
-		t.Errorf("expected error when TEXT_DICT_DIR is a file")
-	}
-	t.Setenv("TEXT_DICT_DIR", filepath.Join(file, "missing"))
-	if _, err := config.Load(); err == nil {
-		t.Errorf("expected error when TEXT_DICT_DIR does not exist")
 	}
 }

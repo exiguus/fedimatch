@@ -1,7 +1,6 @@
 package config
 
 import (
-	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -163,10 +162,12 @@ type TelegramConfig struct {
 	AlertOnFailure bool
 }
 
-// Load reads the configuration from the environment. It returns the parsed
-// config even when the trusted proxies could not be parsed (they are nil in
-// that case) so callers can warn and continue.
-func Load() (Config, error) {
+// Load reads the configuration from the environment. Empty, invalid or
+// negative values fall back to the defaults (see the getters below). Problems
+// that must not stay silent are reported separately: Validate returns hard
+// errors for the values a command relies on, and FallbackWarnings returns
+// warnings for silent fallbacks and invalid-but-unused settings.
+func Load() Config {
 	cfg := Config{
 		Handle:  os.Getenv("FEDIMATCH_HANDLE"),
 		DataDir: getEnv("FEDIMATCH_DATA_DIR", defaultDataDir),
@@ -190,19 +191,23 @@ func Load() (Config, error) {
 	cfg.Crawl.MaxConcurrentInstances = min(cfg.Crawl.MaxConcurrentInstances, HardCapConcurrentInstances)
 	cfg.Crawl.NetworkRetries = min(cfg.Crawl.NetworkRetries, HardCapNetworkRetries)
 
-	proxies, err := LoadTrustedProxies()
+	// Proxy parse problems are reported by Validate (serve) and
+	// FallbackWarnings (all other commands), not here.
+	proxies, _ := LoadTrustedProxies()
 	cfg.Web.TrustedProxies = proxies
 	cfg.Crawl.OwnDomain = ownDomain(cfg.Handle)
-	return cfg, errors.Join(err, validateDictDir(cfg.Text.DictDir))
+	return cfg
 }
 
 // validateDictDir checks that the optional word-list override directory
-// (TEXT_DICT_DIR) is usable; an empty dir is valid (no overrides). The
-// error is joined into Load's return so callers can warn and continue.
+// (TEXT_DICT_DIR) is usable; an empty dir is valid (no overrides). Validate
+// reports the error as a hard failure for the commands that build text
+// vectors; FallbackWarnings warns about it for the others.
 func validateDictDir(dir string) error {
 	if dir == "" {
 		return nil
 	}
+	//nolint:gosec // G703: TEXT_DICT_DIR is an operator-configured path from .env, not untrusted input.
 	info, err := os.Stat(dir)
 	if err != nil {
 		return fmt.Errorf("TEXT_DICT_DIR: %w", err)
@@ -249,7 +254,7 @@ func loadCrawl() CrawlConfig {
 		MaxDeniedPerHost:        getInt("CRAWL_MAX_DENIED_PER_HOST", defaultCrawlMaxDenied),
 		StubTTL:                 getDays("CRAWL_STUB_TTL_DAYS", defaultCrawlStubTTL),
 		MaxConcurrentInstances:  getInt("CRAWL_MAX_CONCURRENT_INSTANCES", defaultCrawlConcurrent),
-		NetworkRetries:          getInt("CRAWL_NETWORK_RETRIES", defaultCrawlNetRetries),
+		NetworkRetries:          getNonNegativeInt("CRAWL_NETWORK_RETRIES", defaultCrawlNetRetries),
 		RetryBackoff:            getSeconds("CRAWL_RETRY_BACKOFF_SECONDS", defaultCrawlRetryBackoff),
 		StatusesPerUser:         getInt("CRAWL_STATUSES_PER_USER", defaultCrawlStatuses),
 		ConnectionsPerUser:      getInt("CRAWL_CONNECTIONS_PER_USER", defaultCrawlConnections),
@@ -306,6 +311,46 @@ func (c CrawlConfig) Blacklisted(domain string) bool {
 	return false
 }
 
+// parsePositiveInt parses a positive integer; ok is false when the value is
+// unparseable or not positive (the getters fall back to the default then).
+func parsePositiveInt(raw string) (int, bool) {
+	parsed, err := strconv.Atoi(raw)
+	if err != nil || parsed <= 0 {
+		return 0, false
+	}
+	return parsed, true
+}
+
+// parseNonNegativeInt parses a non-negative integer; ok is false when the
+// value is unparseable or negative. Zero is valid — it disables the limit.
+func parseNonNegativeInt(raw string) (int, bool) {
+	parsed, err := strconv.Atoi(raw)
+	if err != nil || parsed < 0 {
+		return 0, false
+	}
+	return parsed, true
+}
+
+// parseNonNegativeFloat parses a non-negative float; ok is false when the
+// value is unparseable or negative. NaN and infinities parse successfully and
+// are accepted here — Validate rejects them where they matter.
+func parseNonNegativeFloat(raw string) (float64, bool) {
+	parsed, err := strconv.ParseFloat(raw, 64)
+	if err != nil || parsed < 0 {
+		return 0, false
+	}
+	return parsed, true
+}
+
+// parseBoolValue parses a boolean; ok is false when the value is unparseable.
+func parseBoolValue(raw string) (bool, bool) {
+	parsed, err := strconv.ParseBool(raw)
+	if err != nil {
+		return false, false
+	}
+	return parsed, true
+}
+
 // getEnv returns the environment value or the fallback when unset or empty.
 func getEnv(key, fallback string) string {
 	if v := os.Getenv(key); v != "" {
@@ -320,11 +365,24 @@ func getInt(key string, fallback int) int {
 	if v == "" {
 		return fallback
 	}
-	parsed, err := strconv.Atoi(v)
-	if err != nil || parsed <= 0 {
+	if parsed, ok := parsePositiveInt(v); ok {
+		return parsed
+	}
+	return fallback
+}
+
+// getNonNegativeInt returns a non-negative integer environment value or the
+// fallback. Zero is valid and disables the limit (used for
+// CRAWL_NETWORK_RETRIES, where the docs promise "0 disables").
+func getNonNegativeInt(key string, fallback int) int {
+	v := os.Getenv(key)
+	if v == "" {
 		return fallback
 	}
-	return parsed
+	if parsed, ok := parseNonNegativeInt(v); ok {
+		return parsed
+	}
+	return fallback
 }
 
 // getFloat returns a non-negative float environment value or the fallback.
@@ -333,11 +391,10 @@ func getFloat(key string, fallback float64) float64 {
 	if v == "" {
 		return fallback
 	}
-	parsed, err := strconv.ParseFloat(v, 64)
-	if err != nil || parsed < 0 {
-		return fallback
+	if parsed, ok := parseNonNegativeFloat(v); ok {
+		return parsed
 	}
-	return parsed
+	return fallback
 }
 
 // getBool returns a boolean environment value or the fallback.
@@ -348,11 +405,10 @@ func getBool(key string, fallback bool) bool {
 	if v == "" {
 		return fallback
 	}
-	parsed, err := strconv.ParseBool(v)
-	if err != nil {
-		return fallback
+	if parsed, ok := parseBoolValue(v); ok {
+		return parsed
 	}
-	return parsed
+	return fallback
 }
 
 // getSeconds parses a duration given in seconds (fractional values allowed).
@@ -361,11 +417,10 @@ func getSeconds(key string, fallback time.Duration) time.Duration {
 	if v == "" {
 		return fallback
 	}
-	parsed, err := strconv.ParseFloat(v, 64)
-	if err != nil || parsed < 0 {
-		return fallback
+	if parsed, ok := parseNonNegativeFloat(v); ok {
+		return time.Duration(parsed * float64(time.Second))
 	}
-	return time.Duration(parsed * float64(time.Second))
+	return fallback
 }
 
 // getHours parses a duration given in hours (fractional values allowed).
@@ -374,11 +429,10 @@ func getHours(key string, fallback time.Duration) time.Duration {
 	if v == "" {
 		return fallback
 	}
-	parsed, err := strconv.ParseFloat(v, 64)
-	if err != nil || parsed < 0 {
-		return fallback
+	if parsed, ok := parseNonNegativeFloat(v); ok {
+		return time.Duration(parsed * float64(time.Hour))
 	}
-	return time.Duration(parsed * float64(time.Hour))
+	return fallback
 }
 
 // hoursPerDay is the number of hours in a day, used by getDays.
@@ -390,11 +444,10 @@ func getDays(key string, fallback time.Duration) time.Duration {
 	if v == "" {
 		return fallback
 	}
-	parsed, err := strconv.ParseFloat(v, 64)
-	if err != nil || parsed < 0 {
-		return fallback
+	if parsed, ok := parseNonNegativeFloat(v); ok {
+		return time.Duration(parsed * float64(hoursPerDay*time.Hour))
 	}
-	return time.Duration(parsed * float64(hoursPerDay*time.Hour))
+	return fallback
 }
 
 // getList parses a comma-separated list environment value or the fallback.

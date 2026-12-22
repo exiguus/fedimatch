@@ -27,7 +27,9 @@ All core packages are implemented, tested and lint-clean:
 
 - **CLI** (`internal/cli`): subcommands `serve` (default), `profile`, `crawl`,
   `maps`, `match`, `notify`, `sitegen`, `run` (pipeline: crawl → maps → match →
-  sitegen), `help`. Loads `.env`, builds config/logger/storage, dispatches.
+  sitegen), `help`. Loads `.env`, builds config/logger/storage, validates the
+  configuration for the command at startup (`Config.Validate` hard errors,
+  `FallbackWarnings` warnings), dispatches.
 - **HTTP server** (root package `fedimatch`, `main.go`): `Run(cfg, logger)`
   with graceful shutdown; serves `GET /healthz`, `GET /health`,
   `GET /api/v1/status` (rate-limited) and the **generated static website at
@@ -139,7 +141,7 @@ All core packages are implemented, tested and lint-clean:
 | `cmd/fedimatch/main.go` | Executable entrypoint: `os.Exit(cli.Main(os.Args[1:]))`. |
 | `internal/cli/` | Subcommand dispatch, dotenv/config loading, logger setup. |
 | `internal/api/` | Wire types for the HTTP API. |
-| `internal/config/` | Dotenv loader, `Load()` with all limits, defaults, hard caps, trusted proxies, own-domain derivation. |
+| `internal/config/` | Dotenv loader, `Load()` with all limits, defaults, hard caps, trusted proxies, own-domain derivation; `validate.go` with command-scoped startup validation (`Config.Validate`), `warnings.go` with fallback warnings (`FallbackWarnings`). |
 | `internal/crawler/` | Polite client (`client.go`), robots.txt parser (`robots.go`), Mastodon API (`mastodon.go`), crawl run orchestration (`crawl.go`), queue building (`queue.go`), per-instance crawling (`instance.go`), per-user profiling (`user.go`), microformats parser (`microformats.go`). |
 | `internal/handler/` | HTTP handlers, client IP extraction, static site serving. |
 | `internal/maps/` | Fediverse map markdown generation. |
@@ -260,7 +262,8 @@ Enforced by `.golangci.yml` (very strict — run `make lint` before finishing):
 All limits are configuration: they live in `.env` (reference: `.env.example`)
 and are loaded via `internal/config.Load()` into `config.Config`. **Crawler
 code must read limits from `config.Config`, never hardcode them.** Empty,
-invalid or negative values fall back to the defaults in `internal/config`.
+invalid or negative values fall back to the defaults in `internal/config`;
+such silent fallbacks are logged as startup warnings (`FallbackWarnings`).
 
 - **Respect `robots.txt`** of every instance: parse it, honor
   `Disallow`/`Allow` and `Crawl-delay` for our user agent.
@@ -371,6 +374,53 @@ invalid or negative values fall back to the defaults in `internal/config`.
 - Non-Mastodon instances may 404 on some API endpoints; treat that as
   "unsupported", skip gently, and record the status in the instance file.
 
+### Startup config validation
+
+Before dispatching a command, the CLI runs `Config.Validate(command)`
+(`internal/config/validate.go`): the settings the command actually uses are
+checked and **all** problems are reported together (joined error), failing
+the command before any work begins. Validation failures count as command
+failures — they are recorded in `status.md` and alerted via Telegram like
+any other failure. Unknown commands skip validation so the usage error
+takes precedence. `Load()` itself no longer returns errors; all reporting
+lives in `Validate` (hard errors) and `FallbackWarnings` (warnings).
+
+Hard errors (`Validate`), scoped per command:
+
+- **All known commands**: a non-empty but unparseable `FEDIMATCH_HANDLE` is
+  always an error — it would silently disable the own-instance robots.txt
+  exception (empty `OwnDomain`).
+- `profile`, `crawl`, `run`: an empty `FEDIMATCH_HANDLE` is also an error
+  (the other commands get a warning instead).
+- `profile`, `crawl`, `match`, `notify`, `sitegen`, `run`: `TEXT_DICT_DIR`
+  must be a readable directory when set (all of them build text vectors).
+- `serve`: `PORT` numeric 1–65535, `TRUSTED_PROXIES` parseable CIDRs (the
+  only consumer), `WEB_BASE_URL` an absolute http(s) URL.
+- `notify`: `TELEGRAM_TOKEN` + `TELEGRAM_CHAT_ID` must be set (otherwise the
+  command would fail only after scoring).
+- `match`, `notify`, `run`: `MATCH_MIN_SCORE` within [0, 1].
+- `notify`, `sitegen`, `run`: `MATCH_HIGHLIGHT_SCORE` within [0, 1].
+- `notify`, `sitegen`, `run`, `serve`: `WEB_BASE_URL` an absolute http(s)
+  URL (OpenGraph tags and message links break silently otherwise).
+- Score checks reject NaN and ±Inf too — they pass `strconv.ParseFloat`
+  and would silently disable sending or highlighting.
+
+Warnings (`FallbackWarnings`, `internal/config/warnings.go`), logged by the
+CLI before dispatch:
+
+- Every limit key whose getter **silently fell back** to its default for an
+  invalid non-empty value (e.g. `CRAWL_DELAY_SECONDS=abc`) — the
+  fallback-to-default behavior itself is unchanged (domain rule above), but
+  it is no longer silent. Empty values never warn: they mean "use the
+  default" by design. The warnings mirror the getters exactly via shared
+  parse helpers (`parsePositiveInt`, `parseNonNegativeFloat`,
+  `parseBoolValue`).
+- Invalid settings the command does **not** use: bad `TRUSTED_PROXIES`
+  outside `serve`, bad `TEXT_DICT_DIR` outside the vector-building commands,
+  an unset `FEDIMATCH_HANDLE` outside `profile`/`crawl`/`run`. Where the
+  command does use them, `Validate` reports hard errors instead (no double
+  reporting).
+
 ### Data & storage
 
 - All persistent runtime data lives in **markdown files with YAML frontmatter**
@@ -388,7 +438,8 @@ invalid or negative values fall back to the defaults in `internal/config`.
   file like a missing one so the next save rebuilds it; sitegen treats a
   corrupt map file like a missing one. Real I/O errors (permissions, disk)
   still abort — only parse failures are tolerated.
-- **Run observability**: after every command (except usage errors), the CLI
+- **Run observability**: after every command (except usage errors; startup
+  config validation failures included), the CLI
   writes `status.md` (markdown + frontmatter: command, started, finished,
   ok, error) into the data directory so failed cron runs stay visible after
   the fact. On command failure the owner additionally gets a **Telegram

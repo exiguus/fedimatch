@@ -504,6 +504,56 @@ change. In short:
   An earlier iteration showed the same match-run date on all rows
   (scores are re-computed on every sitegen run); the owner requested
   per-candidate dates instead.
+- **Startup config validation (optimization list)**: the CLI now runs
+  `Config.Validate(command)` (`internal/config/validate.go`) before
+  dispatch. Checks are scoped to what the command uses and all problems
+  are joined into one error: handle set/parseable for profile/crawl/run
+  (a malformed handle silently disabled the own-instance robots exception
+  via empty `OwnDomain`), Telegram credentials + `MATCH_MIN_SCORE` in
+  [0,1] (NaN/+Inf pass `getFloat`!) + absolute http(s) `WEB_BASE_URL` for
+  notify, `MATCH_HIGHLIGHT_SCORE` in [0,1] + `WEB_BASE_URL` for
+  sitegen/run, numeric `PORT` 1–65535 for serve. Validation failures flow
+  through `finishCommand`, so they land in `status.md` and trigger the
+  Telegram failure alert like any other cron failure; unknown commands
+  still yield the usage error. Crawler limits keep their silent
+  fallback-to-default rule; `TRUSTED_PROXIES`/`TEXT_DICT_DIR` problems
+  remain warn-and-continue (the CLI warning no longer mislabels every
+  Load error as "failed to parse TRUSTED_PROXIES"). Verified live with
+  `ENV_FILE=/dev/null` and a scratch data dir: invalid handle/port/NaN
+  score each fail fast with exit 1 and a clear message, three
+  simultaneous problems are all reported at once, valid configs run
+  unchanged, and a bad `TEXT_DICT_DIR` still only warns.
+- **Startup config validation, extended to all patterns (owner request)**:
+  the previously deferred checks are now implemented. A malformed
+  (non-empty) `FEDIMATCH_HANDLE` is a hard error for every known command;
+  an unset handle still only fails profile/crawl/run and warns elsewhere.
+  `TRUSTED_PROXIES` is a hard error for serve (its only consumer) and a
+  warning elsewhere; `TEXT_DICT_DIR` is a hard error for all
+  vector-building commands (profile/crawl/match/notify/sitegen/run —
+  matching builds a textvec builder too) and a warning for serve/maps.
+  `MATCH_MIN_SCORE` is now checked for match/run as well,
+  `MATCH_HIGHLIGHT_SCORE` for notify, `WEB_BASE_URL` for serve.
+  `Load()` no longer returns an error — all reporting moved into
+  `Validate` (hard errors) and the new `FallbackWarnings` (warnings):
+  every limit key whose getter silently fell back to its default for an
+  invalid non-empty value now produces a startup warning, mirroring the
+  getters exactly via shared parse helpers. The fallback behavior itself
+  is unchanged (gentleness domain rule). Found while mirroring the
+  getters: `CRAWL_NETWORK_RETRIES=0` falls back to 2 although AGENT.md
+  and .env.example document "0 disables" (getInt rejects 0; the
+  duration getters allow it) — flagged to the owner, not changed; the
+  new warning makes the mismatch visible.
+- **`CRAWL_NETWORK_RETRIES=0` fix (owner delegated the decision)**: the code
+  contradicted the documented "0 disables" rule — `loadCrawl` used `getInt`,
+  which falls back on `<= 0`, so 0 silently became the default 2. Fixed with
+  a `getNonNegativeInt` getter (zero valid, negative/unparseable still fall
+  back) used only for that key; the hard cap still applies, and the retry
+  loop already treats 0 as "no retries" (`attempt > NetworkRetries` on the
+  first failure). `FallbackWarnings` gained a matching `kindNonNegativeInt`
+  so 0 no longer warns while negative/unparseable values still do. Tests:
+  zero disables, negative falls back, hard cap holds; warnings table rows
+  for 0 (no warning) and -1 (warning). Verified live in the binary and in
+  a one-shot container run.
 
 ## 8. Status
 

@@ -30,3 +30,19 @@ func FinishCommandForTest(
 ) int {
 	return finishCommand(ctx, cfg, store, logger, result, sender, now)
 }
+
+// RunCommandForTest exposes runCommand for external tests.
+func RunCommandForTest(
+	ctx context.Context,
+	command string,
+	cfg config.Config,
+	store *storage.Store,
+	logger *slog.Logger,
+) error {
+	return runCommand(ctx, command, cfg, store, logger)
+}
+
+// LogConfigWarningsForTest exposes logConfigWarnings for external tests.
+func LogConfigWarningsForTest(ctx context.Context, command string, logger *slog.Logger) {
+	logConfigWarnings(ctx, command, logger)
+}
