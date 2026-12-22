@@ -3,6 +3,7 @@ package notify_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -77,7 +78,7 @@ func testConfig() config.Config {
 			HighlightMinScore: 0,
 		},
 		Text:     config.TextConfig{ExtraStopwords: nil, DictDir: ""},
-		Telegram: config.TelegramConfig{Token: "test-token", ChatID: "test-chat"},
+		Telegram: config.TelegramConfig{Token: "test-token", ChatID: "test-chat", AlertOnFailure: false},
 	}
 }
 
@@ -313,5 +314,76 @@ func TestSendDailyReportsTelegramError(t *testing.T) {
 	}
 	if len(history) != 0 {
 		t.Errorf("expected no history after failed delivery: %+v", history)
+	}
+}
+
+func TestSendAlertPostsPlainTextMessage(t *testing.T) {
+	t.Parallel()
+	cfg := testConfig()
+	store := setupStore(t)
+	server, requests := newFakeTelegram(t, `{"ok":true}`)
+	sender := notify.NewSenderWithAPI(cfg, store, testLogger(), server.URL, fixedNow)
+
+	if err := sender.SendAlert(context.Background(), "crawl", errors.New("boom")); err != nil {
+		t.Fatalf("SendAlert failed: %v", err)
+	}
+	captured := receiveRequest(t, requests)
+	if captured.Body.ChatID != cfg.Telegram.ChatID {
+		t.Errorf("unexpected chat id: %q", captured.Body.ChatID)
+	}
+	if captured.Body.ParseMode != "" {
+		t.Errorf("expected plain text alert without parse mode, got %q", captured.Body.ParseMode)
+	}
+	if !captured.Body.DisableWebPagePreview {
+		t.Error("expected web page preview disabled for alerts")
+	}
+	for _, part := range []string{"fedimatch crawl failed", "boom"} {
+		if !strings.Contains(captured.Body.Text, part) {
+			t.Errorf("expected alert to contain %q: %q", part, captured.Body.Text)
+		}
+	}
+}
+
+func TestSendAlertTelegramError(t *testing.T) {
+	t.Parallel()
+	cfg := testConfig()
+	store := setupStore(t)
+	server, requests := newFakeTelegram(t, `{"ok":false,"description":"chat not found"}`)
+	sender := notify.NewSenderWithAPI(cfg, store, testLogger(), server.URL, fixedNow)
+
+	err := sender.SendAlert(context.Background(), "run", errors.New("boom"))
+	if err == nil || !strings.Contains(err.Error(), "chat not found") {
+		t.Fatalf("expected Telegram API error, got %v", err)
+	}
+	receiveRequest(t, requests)
+}
+
+func TestSendAlertNotConfigured(t *testing.T) {
+	t.Parallel()
+	cfg := testConfig()
+	cfg.Telegram.Token = ""
+	cfg.Telegram.ChatID = ""
+	store := setupStore(t)
+	sender := notify.NewSenderWithAPI(cfg, store, testLogger(), "http://127.0.0.1:1", fixedNow)
+
+	if err := sender.SendAlert(context.Background(), "crawl", errors.New("boom")); err == nil {
+		t.Fatal("expected an error when Telegram is not configured")
+	}
+}
+
+func TestSendAlertTruncatesLongErrors(t *testing.T) {
+	t.Parallel()
+	cfg := testConfig()
+	store := setupStore(t)
+	server, requests := newFakeTelegram(t, `{"ok":true}`)
+	sender := notify.NewSenderWithAPI(cfg, store, testLogger(), server.URL, fixedNow)
+
+	longErr := errors.New(strings.Repeat("x", 5000))
+	if err := sender.SendAlert(context.Background(), "crawl", longErr); err != nil {
+		t.Fatalf("SendAlert failed: %v", err)
+	}
+	captured := receiveRequest(t, requests)
+	if runes := len([]rune(captured.Body.Text)); runes > 4000 {
+		t.Errorf("expected alert truncated to 4000 runes, got %d", runes)
 	}
 }

@@ -619,3 +619,39 @@ func TestListUsersAbortsOnIOErrors(t *testing.T) {
 		t.Errorf("expected no recorded corrupt files, got %d", len(corrupt))
 	}
 }
+
+func TestRunStatusRoundTrip(t *testing.T) {
+	t.Parallel()
+	store := storage.NewWithClock(t.TempDir(), fixedClock())
+
+	// A missing status file loads as nil without error.
+	if status, _, err := store.LoadRunStatus(); err != nil || status != nil {
+		t.Fatalf("expected nil status for missing file, got %+v err %v", status, err)
+	}
+
+	status := &model.RunStatus{
+		Type:     model.TypeRunStatus,
+		Command:  "run",
+		Started:  "2026-02-05T11:30:00Z",
+		Finished: "2026-02-05T11:37:00Z",
+		OK:       false,
+		Error:    "pipeline step crawl: boom",
+	}
+	if err := store.SaveRunStatus(status, "# status\n"); err != nil {
+		t.Fatalf("SaveRunStatus failed: %v", err)
+	}
+	loaded, body, err := store.LoadRunStatus()
+	if err != nil {
+		t.Fatalf("LoadRunStatus failed: %v", err)
+	}
+	if loaded == nil || loaded.Command != "run" || loaded.OK ||
+		loaded.Error != "pipeline step crawl: boom" {
+		t.Errorf("unexpected status round trip: %+v", loaded)
+	}
+	if loaded.Started != status.Started || loaded.Finished != status.Finished {
+		t.Errorf("unexpected timestamps: %+v", loaded)
+	}
+	if body != "# status\n" {
+		t.Errorf("unexpected body: %q", body)
+	}
+}

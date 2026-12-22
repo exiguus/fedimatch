@@ -8,12 +8,13 @@ import (
 
 // Document types stored in the data directory.
 const (
-	TypeMe       = "me"
-	TypeUser     = "user"
-	TypeInstance = "instance"
-	TypeMatch    = "match"
-	TypeMatches  = "matches"
-	TypeMap      = "map"
+	TypeMe        = "me"
+	TypeUser      = "user"
+	TypeInstance  = "instance"
+	TypeMatch     = "match"
+	TypeMatches   = "matches"
+	TypeMap       = "map"
+	TypeRunStatus = "run_status"
 )
 
 // Instance crawl statuses.
@@ -194,6 +195,17 @@ type Match struct {
 	Score   float64  `json:"score"             yaml:"score"`
 	Sent    bool     `json:"sent"              yaml:"sent"`
 	Reasons []string `json:"reasons,omitempty" yaml:"reasons,omitempty"`
+}
+
+// RunStatus records the outcome of the last executed command (status.md in
+// the data directory) so failed cron runs stay visible after the fact.
+type RunStatus struct {
+	Type     string `json:"type"     yaml:"type"`
+	Command  string `json:"command"  yaml:"command"`
+	Started  string `json:"started"  yaml:"started"`
+	Finished string `json:"finished" yaml:"finished"`
+	OK       bool   `json:"ok"       yaml:"ok"`
+	Error    string `json:"error"    yaml:"error"`
 }
 
 // HandleError is returned when a handle cannot be parsed.

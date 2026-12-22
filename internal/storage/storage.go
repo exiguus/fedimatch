@@ -89,6 +89,11 @@ func (s *Store) MePath() string {
 	return filepath.Join(s.root, "me.md")
 }
 
+// StatusPath returns the path of the last-run status file.
+func (s *Store) StatusPath() string {
+	return filepath.Join(s.root, "status.md")
+}
+
 // UsersDir returns the directory holding user profile files.
 func (s *Store) UsersDir() string {
 	return filepath.Join(s.root, "users")
@@ -378,6 +383,25 @@ func (s *Store) LoadMe() (*model.Me, string, error) {
 // SaveMe writes the owner profile.
 func (s *Store) SaveMe(owner *model.Me, body string) error {
 	return s.WriteMarkdown(s.MePath(), owner, body)
+}
+
+// LoadRunStatus loads the last-run status file. It returns nil (without
+// error) when the file does not exist yet or was quarantined as corrupt.
+func (s *Store) LoadRunStatus() (*model.RunStatus, string, error) {
+	var status model.RunStatus
+	body, err := s.ReadMarkdown(s.StatusPath(), &status)
+	if err != nil {
+		if isAbsent(err) {
+			return nil, "", nil
+		}
+		return nil, "", err
+	}
+	return &status, body, nil
+}
+
+// SaveRunStatus writes the last-run status file.
+func (s *Store) SaveRunStatus(status *model.RunStatus, body string) error {
+	return s.WriteMarkdown(s.StatusPath(), status, body)
 }
 
 // LoadUser loads a user profile by acct. It returns nil (without error) when

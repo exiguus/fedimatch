@@ -11,6 +11,7 @@ import (
 	"os/signal"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/exiguus/fedimatch"
 	"github.com/exiguus/fedimatch/internal/config"
@@ -55,11 +56,11 @@ Configuration is read from the environment and the gitignored .env file
 // unknownCommandError marks an unrecognized subcommand so Main can print
 // the usage text and exit with a usage error code.
 type unknownCommandError struct {
-	command string
+	Command string
 }
 
 func (e *unknownCommandError) Error() string {
-	return fmt.Sprintf("unknown command %q", e.command)
+	return fmt.Sprintf("unknown command %q", e.Command)
 }
 
 // Main is the entrypoint of the fedimatch executable. It loads the dotenv
@@ -87,23 +88,107 @@ func Main(args []string) int {
 	defer stop()
 
 	store := storage.New(cfg.DataDir)
+	started := time.Now()
 	runErr := dispatch(ctx, command, cfg, store, logger)
 	for _, file := range store.CorruptFiles() {
 		logger.WarnContext(ctx, "quarantined corrupt markdown file",
 			slog.String("path", file.Path), slog.Any("err", file.Err))
 	}
-	if runErr == nil {
-		return exitOK
-	}
+	result := commandResult{Command: command, Err: runErr, Started: started}
+	sender := notify.NewSender(cfg, store, logger)
+	return finishCommand(ctx, cfg, store, logger, result, sender, time.Now)
+}
+
+// commandResult bundles the outcome of one dispatched command for
+// finishCommand.
+type commandResult struct {
+	Command string
+	Err     error
+	Started time.Time
+}
+
+// finishCommand records the outcome of a finished command and returns the
+// process exit code: it writes the run status file (except for usage
+// errors), logs failures and sends a Telegram failure alert when configured
+// and enabled. Status writing and alert delivery are best effort — they
+// never change the exit code.
+func finishCommand(
+	ctx context.Context,
+	cfg config.Config,
+	store *storage.Store,
+	logger *slog.Logger,
+	result commandResult,
+	sender *notify.Sender,
+	now func() time.Time,
+) int {
 	var usageErr *unknownCommandError
-	if errors.As(runErr, &usageErr) {
-		fmt.Fprintf(os.Stderr, "%v\n\n", runErr)
+	if errors.As(result.Err, &usageErr) {
+		fmt.Fprintf(os.Stderr, "%v\n\n", result.Err)
 		fmt.Fprint(os.Stderr, usageText)
 		return exitUsage
 	}
+	writeRunStatus(ctx, store, logger, result, now())
+	if result.Err == nil {
+		return exitOK
+	}
 	logger.ErrorContext(ctx, "command failed",
-		slog.String("command", command), slog.Any("err", runErr))
+		slog.String("command", result.Command), slog.Any("err", result.Err))
+	sendFailureAlert(ctx, cfg, logger, result, sender)
 	return exitError
+}
+
+// writeRunStatus saves the outcome of a command as status.md in the data
+// directory so failed cron runs stay visible after the fact. Write failures
+// are logged and otherwise ignored: observability must not break the work.
+func writeRunStatus(
+	ctx context.Context,
+	store *storage.Store,
+	logger *slog.Logger,
+	result commandResult,
+	finished time.Time,
+) {
+	status := &model.RunStatus{
+		Type:     model.TypeRunStatus,
+		Command:  result.Command,
+		Started:  result.Started.UTC().Format(time.RFC3339),
+		Finished: finished.UTC().Format(time.RFC3339),
+		OK:       result.Err == nil,
+		Error:    "",
+	}
+	outcome := "ok"
+	if result.Err != nil {
+		status.Error = result.Err.Error()
+		outcome = "failed: " + result.Err.Error()
+	}
+	body := "# fedimatch run status\n\n" +
+		"- Command: `" + result.Command + "`\n" +
+		"- Started: " + status.Started + "\n" +
+		"- Finished: " + status.Finished + "\n" +
+		"- Result: " + outcome + "\n"
+	if serr := store.SaveRunStatus(status, body); serr != nil {
+		logger.WarnContext(ctx, "write run status failed", slog.Any("err", serr))
+	}
+}
+
+// sendFailureAlert notifies the owner about a failed command via Telegram
+// when credentials are configured and alerting is enabled. Delivery is best
+// effort: a failed alert is logged and never changes the exit code.
+func sendFailureAlert(
+	ctx context.Context,
+	cfg config.Config,
+	logger *slog.Logger,
+	result commandResult,
+	sender *notify.Sender,
+) {
+	if sender == nil || !cfg.Telegram.AlertOnFailure ||
+		cfg.Telegram.Token == "" || cfg.Telegram.ChatID == "" {
+		return
+	}
+	if err := sender.SendAlert(ctx, result.Command, result.Err); err != nil {
+		logger.WarnContext(ctx, "telegram failure alert failed", slog.Any("err", err))
+		return
+	}
+	logger.InfoContext(ctx, "telegram failure alert sent", slog.String("command", result.Command))
 }
 
 // dispatch runs a single subcommand.
@@ -135,7 +220,7 @@ func dispatch(
 	case "run":
 		return runPipeline(ctx, cfg, store, logger)
 	default:
-		return &unknownCommandError{command: command}
+		return &unknownCommandError{Command: command}
 	}
 }
 

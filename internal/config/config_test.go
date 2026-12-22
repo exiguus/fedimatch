@@ -28,7 +28,7 @@ func clearEnv(t *testing.T) {
 		"PROFILE_CREATE_STUBS",
 		"MATCH_LANGUAGES", "MATCH_MIN_SCORE", "MATCH_TOP_N", "MATCH_HIGHLIGHT_SCORE",
 		"TEXT_EXTRA_STOPWORDS", "TEXT_DICT_DIR",
-		"TELEGRAM_TOKEN", "TELEGRAM_CHAT_ID",
+		"TELEGRAM_TOKEN", "TELEGRAM_CHAT_ID", "TELEGRAM_ALERT_ON_FAILURE",
 	}
 	for _, key := range keys {
 		t.Setenv(key, "")
@@ -91,6 +91,9 @@ func TestLoadDefaults(t *testing.T) {
 	}
 	if cfg.DataDir != "./data" {
 		t.Errorf("DataDir: expected ./data, got %q", cfg.DataDir)
+	}
+	if !cfg.Telegram.AlertOnFailure {
+		t.Errorf("AlertOnFailure: expected default true")
 	}
 }
 

@@ -48,7 +48,7 @@ func testConfig() config.Config {
 			HighlightMinScore: 0,
 		},
 		Text:     config.TextConfig{ExtraStopwords: nil, DictDir: ""},
-		Telegram: config.TelegramConfig{Token: "", ChatID: ""},
+		Telegram: config.TelegramConfig{Token: "", ChatID: "", AlertOnFailure: false},
 	}
 }
 

@@ -56,6 +56,7 @@ const (
 	defaultMatchTopN           = 20
 	defaultMatchLanguages      = "en,de"
 	defaultMatchHighlightScore = 0.8
+	defaultTelegramAlert       = true
 )
 
 // Config holds the whole application configuration, loaded from the
@@ -157,6 +158,9 @@ type MatchConfig struct {
 type TelegramConfig struct {
 	Token  string
 	ChatID string
+	// AlertOnFailure sends a Telegram message to the owner when a command
+	// fails (TELEGRAM_ALERT_ON_FAILURE, default true).
+	AlertOnFailure bool
 }
 
 // Load reads the configuration from the environment. It returns the parsed
@@ -175,8 +179,9 @@ func Load() (Config, error) {
 			DictDir:        getEnv("TEXT_DICT_DIR", ""),
 		},
 		Telegram: TelegramConfig{
-			Token:  os.Getenv("TELEGRAM_TOKEN"),
-			ChatID: os.Getenv("TELEGRAM_CHAT_ID"),
+			Token:          os.Getenv("TELEGRAM_TOKEN"),
+			ChatID:         os.Getenv("TELEGRAM_CHAT_ID"),
+			AlertOnFailure: getBool("TELEGRAM_ALERT_ON_FAILURE", defaultTelegramAlert),
 		},
 	}
 	// Hard caps: configuration may lower the gentleness limits, never raise them.

@@ -394,6 +394,21 @@ change. In short:
   rest of the run (zero-time sentinel). Verified with a fake-clock client:
   cooldown parsing table, seconds + HTTP-date expiry allowing retry, and an
   invalid header keeping the per-run skip even hours later.
+- **Run observability (step 7)**: failed cron runs were only visible in
+  container logs, which rotate away. Now every command writes `status.md`
+  (markdown + frontmatter: command, started, finished, ok, error) into the
+  data directory after it finishes — `model.RunStatus` +
+  `storage.SaveRunStatus`/`LoadRunStatus`, written by `cli.finishCommand`.
+  On failure the owner additionally gets a plain-text Telegram alert
+  (`notify.Sender.SendAlert`, reusing the extracted `postText` helper;
+  rune-safe truncation to the 4000-char Telegram limit) when
+  `TELEGRAM_ALERT_ON_FAILURE` (default true) and the bot credentials are
+  configured. Usage errors skip both (no status spam for typos); status
+  writes and alert delivery are best effort and never change the exit code.
+  The cli package gained its first test file (finishCommand via
+  export_test.go aliases): success/failure status contents, alert posted on
+  failure, alert disabled, no credentials, usage error — all against a fake
+  Bot API.
 
 ## 8. Status
 

@@ -24,6 +24,7 @@ const (
 	defaultAPIBase     = "https://api.telegram.org"
 	requestTimeout     = 10 * time.Second
 	maxResponseBytes   = 64 * 1024
+	maxAlertRunes      = 4000
 	matchDateLayout    = "2006-01-02"
 	contentTypeJSON    = "application/json"
 	parseModeHTML      = "HTML"
@@ -136,11 +137,37 @@ func (s *Sender) SendDaily(ctx context.Context, scorer *matching.Scorer) (bool, 
 }
 
 func (s *Sender) sendMessage(ctx context.Context, result matching.Result) error {
+	return s.postText(ctx, buildMessage(s.cfg.Web.BaseURL, result), parseModeHTML, false)
+}
+
+// SendAlert sends a plain-text failure alert about a failed command to the
+// owner. The message is truncated to the Telegram length limit.
+func (s *Sender) SendAlert(ctx context.Context, command string, runErr error) error {
+	if s.cfg.Telegram.Token == "" || s.cfg.Telegram.ChatID == "" {
+		return errors.New("telegram not configured")
+	}
+	return s.postText(ctx, alertText(command, runErr), "", true)
+}
+
+// alertText builds the failure alert message, truncated rune-safely to the
+// Telegram message length limit.
+func alertText(command string, runErr error) string {
+	text := "fedimatch " + command + " failed:\n" + runErr.Error()
+	runes := []rune(text)
+	if len(runes) > maxAlertRunes {
+		text = string(runes[:maxAlertRunes])
+	}
+	return text
+}
+
+// postText delivers one Telegram sendMessage call with the given text, parse
+// mode and link-preview setting.
+func (s *Sender) postText(ctx context.Context, text, parseMode string, disablePreview bool) error {
 	requestBody := sendMessageRequest{
 		ChatID:                s.cfg.Telegram.ChatID,
-		Text:                  buildMessage(s.cfg.Web.BaseURL, result),
-		ParseMode:             parseModeHTML,
-		DisableWebPagePreview: false,
+		Text:                  text,
+		ParseMode:             parseMode,
+		DisableWebPagePreview: disablePreview,
 	}
 	payload, err := json.Marshal(requestBody)
 	if err != nil {

@@ -166,6 +166,7 @@ maps/<acct>.md            one user sub-map chart per connected user
 avatars/<acct>.<ext>      downloaded user profile pictures (raster only)
 cache/robots/<host>.md    cached robots.txt per host (markdown + frontmatter)
 corrupt/                  quarantined markdown files that failed to parse
+status.md                 outcome of the last executed command
 matches/latest.md         latest scored candidates
 matches/<date>_<acct>.md  sent-match history
 site/                     generated static website
@@ -366,6 +367,13 @@ invalid or negative values fall back to the defaults in `internal/config`.
   file like a missing one so the next save rebuilds it; sitegen treats a
   corrupt map file like a missing one. Real I/O errors (permissions, disk)
   still abort — only parse failures are tolerated.
+- **Run observability**: after every command (except usage errors), the CLI
+  writes `status.md` (markdown + frontmatter: command, started, finished,
+  ok, error) into the data directory so failed cron runs stay visible after
+  the fact. On command failure the owner additionally gets a **Telegram
+  alert** (`TELEGRAM_ALERT_ON_FAILURE`, default true; requires
+  `TELEGRAM_TOKEN` + `TELEGRAM_CHAT_ID`). Both are best effort: a failed
+  status write or alert never changes the exit code.
 - **Stub expiry** (`CRAWL_STUB_TTL_DAYS`, default 30 days; `0` disables): at
   the start of every crawl run, never-crawled stubs older than the TTL are
   deleted — user profiles with `stub: true` and instances with
