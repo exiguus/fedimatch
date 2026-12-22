@@ -80,6 +80,7 @@ func testUser(acct string) model.User {
 		LastStatusAt:   "2026-02-01T00:00:00Z",
 		LastCrawled:    "2026-02-05T12:00:00Z",
 		FirstSeen:      "2026-02-05T12:00:00Z",
+		FirstMatched:   "",
 		Stub:           false,
 		Source:         model.SourceDirectory,
 		Following:      []string{"alice@mas.example"},
@@ -179,6 +180,64 @@ func TestScoreAllWithoutOwner(t *testing.T) {
 	store := storage.NewWithClock(t.TempDir(), fixedNow)
 	if _, err := newTestScorer(store).ScoreAll(); err == nil {
 		t.Fatalf("expected error when me.md is missing")
+	}
+}
+
+// loadStamp returns the persisted first-matched date and body of a user.
+func loadStamp(t *testing.T, store *storage.Store, acct string) (string, string) {
+	t.Helper()
+	loaded, body, err := store.LoadUser(acct)
+	if err != nil {
+		t.Fatalf("LoadUser %s failed: %v", acct, err)
+	}
+	if loaded == nil {
+		t.Fatalf("user %s not found", acct)
+	}
+	return loaded.FirstMatched, body
+}
+
+func TestScoreAllStampsFirstMatched(t *testing.T) {
+	t.Parallel()
+	fresh := testUser("fresh@mas.example")
+	known := testUser("known@mas.example")
+	known.FirstMatched = "2026-01-15T08:00:00Z"
+
+	store := setupStore(t, fresh, known)
+	results, err := newTestScorer(store).ScoreAll()
+	if err != nil {
+		t.Fatalf("ScoreAll failed: %v", err)
+	}
+	if len(results) != 2 {
+		t.Fatalf("expected 2 results, got %d", len(results))
+	}
+	for _, result := range results {
+		want := "2026-02-05T12:00:00Z"
+		if result.User.Acct == "known@mas.example" {
+			want = "2026-01-15T08:00:00Z"
+		}
+		if result.User.FirstMatched != want {
+			t.Errorf("%s: want first-matched %q, got %q", result.User.Acct, want, result.User.FirstMatched)
+		}
+	}
+
+	// The stamp is persisted to the user profile, body preserved.
+	stamp, body := loadStamp(t, store, "fresh@mas.example")
+	if stamp != "2026-02-05T12:00:00Z" {
+		t.Errorf("expected persisted stamp 2026-02-05T12:00:00Z, got %q", stamp)
+	}
+	if body != "# User\n" {
+		t.Errorf("expected body preserved, got %q", body)
+	}
+	if knownStamp, _ := loadStamp(t, store, "known@mas.example"); knownStamp != "2026-01-15T08:00:00Z" {
+		t.Errorf("expected original date persisted, got %q", knownStamp)
+	}
+
+	// A second run never overwrites an existing stamp.
+	if _, serr := newTestScorer(store).ScoreAll(); serr != nil {
+		t.Fatalf("second ScoreAll failed: %v", serr)
+	}
+	if again, _ := loadStamp(t, store, "fresh@mas.example"); again != "2026-02-05T12:00:00Z" {
+		t.Errorf("expected stamp unchanged on second run, got %q", again)
 	}
 }
 

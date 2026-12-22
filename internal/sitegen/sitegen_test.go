@@ -69,6 +69,7 @@ func testUser(acct, name, bio string, stub bool) *model.User {
 		LastStatusAt:    "2026-02-01T00:00:00Z",
 		LastCrawled:     "2026-02-05T11:00:00Z",
 		FirstSeen:       "2026-02-01T00:00:00Z",
+		FirstMatched:    "",
 		Stub:            stub,
 		Source:          model.SourceDirectory,
 		Following:       nil,
@@ -128,7 +129,9 @@ func writeFixtures(t *testing.T, store *storage.Store) {
 	}
 	alice := testUser("alice@example.com", "Alice", "Go developer and photographer.", false)
 	alice.Following = []string{"bob@example.org", "dave@nowhere.example"}
+	alice.FirstMatched = "2026-02-01T09:00:00Z"
 	bob := testUser("bob@example.org", "Bob", "Rust and hiking.", false)
+	bob.FirstMatched = "2026-02-03T14:30:00Z"
 	carol := testUser("carol@elsewhere.example", "", "", true)
 	for _, user := range []*model.User{alice, bob, carol} {
 		if err := store.SaveUser(user, "# "+user.Acct+"\n"); err != nil {
@@ -249,6 +252,10 @@ func TestGenerateIndexContent(t *testing.T) {
 	assertContains(t, index, "Alice")
 	assertContains(t, index, "0.420")
 	assertContains(t, index, "users/alice@example.com.html")
+	// The top-matches table carries each candidate's first-matched date
+	// (alice was first matched on 2026-02-01) as its own column.
+	assertContains(t, index, "<th>Date</th>")
+	assertContains(t, index, "<td>2026-02-01</td>")
 }
 
 func TestGenerateUserPageContent(t *testing.T) {
@@ -395,7 +402,7 @@ func TestGenerateMatchesPageContent(t *testing.T) {
 	store := newTestStore(t)
 	writeFixtures(t, store)
 	generator := sitegen.NewGeneratorWithClock(store, testLogger(), fixedNow, testHighlightMinScore, testBaseURL)
-	scores := map[string]float64{"alice@example.com": testScore}
+	scores := map[string]float64{"alice@example.com": testScore, "bob@example.org": testOtherScore}
 	if err := generator.Generate(scores, nil); err != nil {
 		t.Fatalf("generate: %v", err)
 	}
@@ -404,6 +411,12 @@ func TestGenerateMatchesPageContent(t *testing.T) {
 	assertContains(t, page, "0.770")
 	assertContains(t, page, "keyword overlap, network overlap")
 	assertContains(t, page, "Current top candidates")
+	// The candidates table shows per-candidate first-matched dates
+	// (alice 2026-02-01, bob 2026-02-03), while the sent-history row
+	// above keeps its own sent date (2026-02-04).
+	assertContains(t, page, "<th>Date</th>")
+	assertContains(t, page, "<td>2026-02-01</td>")
+	assertContains(t, page, "<td>2026-02-03</td>")
 }
 
 func TestGenerateEmptyData(t *testing.T) {

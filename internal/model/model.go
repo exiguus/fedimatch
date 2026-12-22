@@ -93,6 +93,7 @@ type User struct {
 	LastStatusAt    string    `json:"last_status_at,omitempty"    yaml:"last_status_at,omitempty"`
 	LastCrawled     string    `json:"last_crawled,omitempty"      yaml:"last_crawled,omitempty"`
 	FirstSeen       string    `json:"first_seen,omitempty"        yaml:"first_seen,omitempty"`
+	FirstMatched    string    `json:"first_matched,omitempty"     yaml:"first_matched,omitempty"`
 	Stub            bool      `json:"stub,omitempty"              yaml:"stub,omitempty"`
 	Source          string    `json:"source,omitempty"            yaml:"source,omitempty"`
 	Following       []string  `json:"following,omitempty"         yaml:"following,omitempty"`

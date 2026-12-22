@@ -328,6 +328,7 @@ func accountToUser(account Account, homeDomain string) *model.User {
 		LastStatusAt:    "",
 		LastCrawled:     "",
 		FirstSeen:       "",
+		FirstMatched:    "",
 		Stub:            false,
 		Source:          model.SourceDirectory,
 		Following:       nil,

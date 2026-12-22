@@ -132,6 +132,7 @@ func testUser() model.User {
 		LastStatusAt:    "2026-02-01T00:00:00Z",
 		LastCrawled:     "2026-02-05T12:00:00Z",
 		FirstSeen:       "2026-02-05T12:00:00Z",
+		FirstMatched:    "",
 		Stub:            false,
 		Source:          model.SourceDirectory,
 		Following:       nil,

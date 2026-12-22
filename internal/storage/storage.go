@@ -533,6 +533,7 @@ func (s *Store) EnsureUserStub(acct, source string) (*model.User, bool, error) {
 		LastStatusAt:    "",
 		LastCrawled:     "",
 		FirstSeen:       s.now().UTC().Format(time.RFC3339),
+		FirstMatched:    "",
 		Stub:            true,
 		Source:          source,
 		Following:       nil,

@@ -4,6 +4,7 @@ import (
 	"html/template"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/exiguus/fedimatch/internal/model"
 	"github.com/exiguus/fedimatch/internal/storage"
@@ -43,13 +44,16 @@ type componentRow struct {
 
 // scoreRow is a user with its match score, used in ranking tables. The
 // similarity fields carry the 2x2 breakdown (categories words/hashtags,
-// sections profile/content) when a breakdown is available.
+// sections profile/content) when a breakdown is available. Date is the
+// candidate's first-matched date (when it was first scored as a match
+// candidate); empty when the user was never stamped.
 type scoreRow struct {
 	Acct       string
 	Name       string
 	File       string
 	Instance   string
 	URL        string
+	Date       string
 	Score      float64
 	HasScore   bool
 	Similarity float64
@@ -251,6 +255,7 @@ func buildScoreRows(
 			File:       storage.SanitizeName(user.Acct),
 			Instance:   user.Instance,
 			URL:        user.URL,
+			Date:       firstMatchedDate(user),
 			Score:      score,
 			HasScore:   found,
 			Similarity: 0,
@@ -273,6 +278,20 @@ func buildScoreRows(
 		return rows[first].Acct < rows[second].Acct
 	})
 	return rows
+}
+
+// firstMatchedDate formats a user's first-matched timestamp as a date for
+// the match tables; empty when the user was never stamped or the timestamp
+// does not parse.
+func firstMatchedDate(user *model.User) string {
+	if user.FirstMatched == "" {
+		return ""
+	}
+	parsed, err := time.Parse(time.RFC3339, user.FirstMatched)
+	if err != nil {
+		return ""
+	}
+	return parsed.Format(dateLayout)
 }
 
 // componentRows converts model components to template rows.

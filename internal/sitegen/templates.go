@@ -76,9 +76,10 @@ const pageTemplates = `
 {{ template "foot" . }}{{ end }}
 {{ define "scoretable" }}{{ if . }}
 <table>
-<tr><th>Score</th><th>User</th><th>Instance</th><th>Follow</th></tr>
+<tr><th>Date</th><th>Score</th><th>User</th><th>Instance</th><th>Follow</th></tr>
 {{ range . }}
 <tr>
+<td>{{ .Date }}</td>
 <td>{{ printf "%.3f" .Score }}</td>
 <td><a href="users/{{ .File }}.html">{{ .Name }}</a>{{ if ne .Name .Acct }}<br><small>{{ .Acct }}</small>{{ end }}</td>
 <td>{{ .Instance }}</td>

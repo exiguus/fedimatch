@@ -122,7 +122,10 @@ func NewScorerWithClock(cfg config.Config, store *storage.Store, logger *slog.Lo
 }
 
 // ScoreAll loads the owner profile and all crawled users and returns the
-// eligible candidates sorted by score descending.
+// eligible candidates sorted by score descending. Candidates without a
+// first-matched date yet are stamped with the current time and persisted
+// to their user profile (frontmatter only, body preserved), so the match
+// tables can show when each candidate was first made a match.
 func (s *Scorer) ScoreAll() ([]Result, error) {
 	owner, _, err := s.store.LoadMe()
 	if err != nil {
@@ -162,6 +165,9 @@ func (s *Scorer) ScoreAll() ([]Result, error) {
 		}
 		results = append(results, s.scoreUser(user, ownerCtx))
 	}
+	if stampErr := s.stampFirstMatched(results); stampErr != nil {
+		return nil, stampErr
+	}
 	sort.Slice(results, func(first, second int) bool {
 		if results[first].Score == results[second].Score {
 			return results[first].User.Acct < results[second].User.Acct
@@ -169,6 +175,33 @@ func (s *Scorer) ScoreAll() ([]Result, error) {
 		return results[first].Score > results[second].Score
 	})
 	return results, nil
+}
+
+// stampFirstMatched records the first-matched date on every candidate that
+// does not have one yet and persists it to the user profile. The date is
+// stamped once and never overwritten. The profile body is preserved
+// byte-for-byte: only the frontmatter gains the new field.
+func (s *Scorer) stampFirstMatched(results []Result) error {
+	stamp := s.now().UTC().Format(time.RFC3339)
+	for idx := range results {
+		user := results[idx].User
+		if user.FirstMatched != "" {
+			continue
+		}
+		loaded, body, err := s.store.LoadUser(user.Acct)
+		if err != nil {
+			return fmt.Errorf("load user %s for first-matched stamp: %w", user.Acct, err)
+		}
+		if loaded == nil {
+			return fmt.Errorf("load user %s for first-matched stamp: file disappeared", user.Acct)
+		}
+		loaded.FirstMatched = stamp
+		user.FirstMatched = stamp
+		if serr := s.store.SaveUser(loaded, body); serr != nil {
+			return fmt.Errorf("save user %s first-matched stamp: %w", user.Acct, serr)
+		}
+	}
+	return nil
 }
 
 // eligible reports whether a user may be matched at all.

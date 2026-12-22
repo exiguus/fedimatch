@@ -67,7 +67,9 @@ All core packages are implemented, tested and lint-clean:
   penalty; eligibility excludes stubs, bots, self and already-followed
   accounts (previously-sent are excluded at selection); writes
   `matches/latest.md` (summary table with category subtotals plus per-user
-  component detail tables); `NextUnsent` picks the next daily candidate.
+  component detail tables); stamps newly eligible candidates with a
+  `first_matched` date in their user profile frontmatter (once, never
+  overwritten); `NextUnsent` picks the next daily candidate.
   Full algorithm: [docs/matching.md](docs/matching.md).
 - **`internal/maps`**: generates `map-instances.md` (overview links
   only) plus one `maps/<domain>.md` sub-map per reachable instance with
@@ -95,7 +97,11 @@ All core packages are implemented, tested and lint-clean:
   charts render with mermaid via CDN at natural size with scroll containers,
   degrades to text), matches page (top candidates plus per-candidate
   component detail tables: category, section, cosine, weight, contribution),
-  shared CSS.
+  shared CSS. The top-matches table (landing page and matches page, shared
+  `scoretable` template) carries a Date column with each candidate's
+  first-matched date: the scorer stamps every newly eligible candidate
+  with `first_matched` in its user profile frontmatter (once, never
+  overwritten, body preserved) and the table renders that date.
   Downloaded avatars from `<data>/avatars/` are copied into the site.
   User pages carry OpenGraph meta tags (og:title, og:image = avatar,
   og:url; absolute URLs built from `WEB_BASE_URL`) so Telegram link

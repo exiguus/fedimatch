@@ -487,6 +487,23 @@ change. In short:
   end-to-end against a locally built image (healthz + /api/v1/status pass);
   actionlint is clean on all four workflows. Optional, not done: pinning
   actions by commit SHA.
+- **Per-candidate first-matched dates in the top-matches table (owner
+  request)**: the shared `scoretable` template (landing page "Top matches"
+  and matches page "Current top candidates") gained a Date column showing
+  when each candidate was first made a match. The scorer stamps every
+  newly eligible candidate with `first_matched` (RFC3339) in its user
+  profile frontmatter — once, never overwritten, body preserved
+  byte-for-byte (`ScoreAll` → `stampFirstMatched`, load-modify-save via
+  `LoadUser`/`SaveUser`); re-crawls preserve the field
+  (`crawlUser` merge list). The table renders the per-candidate date
+  (empty when never stamped). Verified live: `match` stamped a scratch
+  user profile, `sitegen` rendered the date on both pages, and a second
+  `match` run left the stamp unchanged. Unit tests cover stamping,
+  persistence, body preservation and no-overwrite; golden files
+  regenerated (diff = only the new column with per-candidate dates).
+  An earlier iteration showed the same match-run date on all rows
+  (scores are re-computed on every sitegen run); the owner requested
+  per-candidate dates instead.
 
 ## 8. Status
 

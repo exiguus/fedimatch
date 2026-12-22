@@ -44,6 +44,7 @@ func (r *Runner) crawlUser(
 	user := accountToUser(account, inst.Domain)
 	if existing != nil {
 		user.FirstSeen = existing.FirstSeen
+		user.FirstMatched = existing.FirstMatched
 		user.Hashtags = existing.Hashtags
 		user.ContentKeywords = existing.ContentKeywords
 		user.ProfileTags = existing.ProfileTags

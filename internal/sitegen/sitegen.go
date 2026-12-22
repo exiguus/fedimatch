@@ -38,6 +38,7 @@ const (
 	maxListTags     = 5
 	maxProfileTags  = 10
 	generatedLayout = "2006-01-02 15:04 MST"
+	dateLayout      = "2006-01-02"
 
 	rootPrefixUp   = "../"
 	followingTitle = "Following"
