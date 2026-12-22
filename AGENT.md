@@ -266,7 +266,10 @@ invalid or negative values fall back to the defaults in `internal/config`.
 - **Per-host delays between requests**: at least `CRAWL_DELAY_SECONDS` +
   jitter (`CRAWL_JITTER_SECONDS`, defaults 3s + 2s) between any two requests
   to the **same** host; requests to different hosts may follow immediately.
-  A robots.txt `Crawl-delay` raises the delay for that host. The extra
+  A robots.txt `Crawl-delay` raises the delay for that host, clamped to a
+  24h cap (`maxCrawlDelaySeconds` in `robots.go`) so huge or infinite values
+  can never overflow the duration conversion; NaN and non-positive values
+  are ignored. The extra
   `CRAWL_BETWEEN_INSTANCES_SECONDS` pause between instances is unchanged.
   Identify ourselves with a descriptive `User-Agent`
   (`CRAWL_USER_AGENT`, default from `internal/version`) including a contact.

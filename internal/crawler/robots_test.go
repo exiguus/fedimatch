@@ -64,6 +64,35 @@ func TestParseRobotsCrawlDelay(t *testing.T) {
 	}
 }
 
+func TestParseRobotsCrawlDelayLimit(t *testing.T) {
+	t.Parallel()
+	maxDelay := crawler.MaxCrawlDelayForTest()
+	tests := []struct {
+		name  string
+		value string
+		want  time.Duration
+	}{
+		{name: "normal value honored", value: "5", want: testCrawlDelay},
+		{name: "huge value clamped", value: "9999999999", want: maxDelay},
+		{name: "very huge value clamped", value: "1e19", want: maxDelay},
+		{name: "positive infinity clamped", value: "inf", want: maxDelay},
+		{name: "NaN ignored", value: "nan", want: 0},
+		{name: "negative ignored", value: "-3", want: 0},
+		{name: "out of range ignored", value: "1e999", want: 0},
+		{name: "unparseable ignored", value: "abc", want: 0},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			body := "User-agent: *\nCrawl-delay: " + test.value + "\n"
+			rules := crawler.ParseRobotsForTest(body, "fedimatch")
+			if got := rules.CrawlDelayForTest(); got != test.want {
+				t.Errorf("crawl-delay %q: expected %v, got %v", test.value, test.want, got)
+			}
+		})
+	}
+}
+
 func TestParseRobotsNotFound(t *testing.T) {
 	t.Parallel()
 	rules := crawler.RobotsNotFoundForTest()

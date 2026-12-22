@@ -12,6 +12,13 @@ import (
 // specificGroupCapacity is the initial capacity of the specific groups slice.
 const specificGroupCapacity = 2
 
+// maxCrawlDelaySeconds caps a parsed robots.txt crawl-delay. Real delays are
+// seconds to minutes; huge values (9999999999, 1e19, +Inf) would overflow the
+// time.Duration conversion into negative durations or stall a run for absurd
+// lengths, so they are clamped. A clamped delay still far exceeds any
+// realistic run length, which keeps the polite interpretation.
+const maxCrawlDelaySeconds = 86400
+
 // robotsRule is a single Allow/Disallow rule.
 type robotsRule struct {
 	path  string
@@ -114,13 +121,18 @@ func (p *groupParser) addRule(key, value string) {
 	})
 }
 
-// addCrawlDelay handles a crawl-delay line.
+// addCrawlDelay handles a crawl-delay line. NaN and non-positive values fail
+// the seconds > 0 check and are ignored; values above the cap are clamped so
+// the time.Duration conversion can never overflow.
 func (p *groupParser) addCrawlDelay(value string) {
 	if p.currentIdx < 0 {
 		return
 	}
 	p.seenRule = true
 	if seconds, err := strconv.ParseFloat(value, 64); err == nil && seconds > 0 {
+		if seconds > maxCrawlDelaySeconds {
+			seconds = maxCrawlDelaySeconds
+		}
 		p.groups[p.currentIdx].crawlDelay = time.Duration(seconds * float64(time.Second))
 	}
 }

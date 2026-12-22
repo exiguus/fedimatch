@@ -52,3 +52,8 @@ func RetryableNetworkErrorForTest(err error) bool {
 func RateLimitCooldownForTest(now time.Time, retryAfter string) time.Time {
 	return rateLimitCooldown(now, retryAfter)
 }
+
+// MaxCrawlDelayForTest exposes the crawl-delay cap for external tests.
+func MaxCrawlDelayForTest() time.Duration {
+	return maxCrawlDelaySeconds * time.Second
+}
