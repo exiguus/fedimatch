@@ -9,3 +9,4 @@ fedimatch_project_root
 fedimatch_lock notify
 
 docker compose run --rm --no-deps fedimatch notify
+docker compose run --rm --no-deps fedimatch sitegen

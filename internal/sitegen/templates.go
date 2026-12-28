@@ -44,7 +44,7 @@ const pageTemplates = `
 {{ end }}
 {{ define "index" }}{{ template "head" . }}
 <h1>fedimatch</h1>
-<p>A gentle fediverse crawler and matching bot. That send you follow recommendations.</p>
+<p>A gentle fediverse crawler and matching bot. That sends you follow recommendations.</p>
 {{ if .Owner }}
 <section class="card">
 <h2>Owner profile</h2>

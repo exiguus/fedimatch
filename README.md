@@ -103,6 +103,9 @@ origins and licenses at a glance:
 |---|---|---|
 | `en/stopwords.txt`, `de/stopwords.txt` | EN/DE stopwords | hand-curated base (this project, MIT); optional additions from [stopwords-iso](https://github.com/stopwords-iso) ("you are free to use this collection any way you like"), merged via `make dict-update` |
 | `en/verbs.txt`, `de/verbs.txt` | EN/DE verb forms | hand-curated for fedimatch (this project, MIT) |
+| `en/synonyms-curated.txt`, `de/synonyms-curated.txt` | hand-curated synonym groups | project-internal (this project, MIT) |
+| `en/synonyms.txt` | generated EN synonym groups | [Open English WordNet 2026](https://github.com/globalwordnet/english-wordnet) (CC BY 4.0), generated via `make dict-update`; see `en/LICENSE-synonyms.txt` |
+| `de/synonyms.txt` | generated DE synonym groups | [OpenThesaurus](https://www.openthesaurus.de/) (LGPL 3.0), generated via `make dict-update`; see `de/LICENSE-synonyms.txt` |
 | `protect.txt` | terms that must never be filtered | project-internal, seeded from crawled interest terms |
 
 Full attributions, the update mechanism and possible future sources (e.g.
@@ -148,7 +151,7 @@ One-shot jobs (what the cron scripts run):
 
 ```bash
 docker compose run --rm --no-deps fedimatch run      # daily pipeline
-docker compose run --rm --no-deps fedimatch notify   # daily Telegram match
+docker compose run --rm --no-deps fedimatch notify   # daily Telegram match (+ sitegen in script)
 docker compose run --rm --no-deps fedimatch profile  # weekly profile refresh
 ```
 
@@ -158,9 +161,9 @@ Copy `scripts/crontab.example` into your crontab (`crontab -e`) and adjust the
 paths:
 
 ```text
-30 11 * * *   .../scripts/daily-pipeline.sh   # crawl -> maps -> match -> sitegen
-0 12 * * *    .../scripts/daily-notify.sh     # Telegram match at 12:00 noon
-0 3 * * 0     .../scripts/weekly-profile.sh   # weekly profile refresh
+30 3 * * *    .../scripts/daily-pipeline.sh   # crawl -> maps -> match -> sitegen
+0 12 * * *    .../scripts/daily-notify.sh     # Telegram match + site rebuild at 12:00 noon
+0 4 * * 0     .../scripts/weekly-profile.sh   # weekly profile refresh + site rebuild
 ```
 
 The scripts use `flock` so overlapping runs never happen, and run one-shot

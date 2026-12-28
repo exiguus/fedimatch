@@ -111,8 +111,9 @@ change. In short:
 
 - Everything runs in Docker; storage is a host mount at `/data` outside the
   image; cron jobs are triggered from the host:
-  - daily pipeline (`crawl → maps → match → sitegen`) before noon,
-  - daily Telegram notification at 12:00,
+  - daily pipeline (`crawl → maps → match → sitegen`) at 03:30,
+  - daily Telegram notification at 12:00 (also rebuilds the site via
+    `sitegen` so the sent match appears on the website),
   - weekly own-profile refresh.
 - The static website is served by the same image (`serve` command).
 - Telegram credentials and all other configuration (including all limits)
@@ -153,7 +154,7 @@ change. In short:
   rebuilt from scratch on every run, served at `/` by the `serve` command.
 - Operations: host cron triggers one-shot containers
   (`docker compose run --rm --no-deps fedimatch <cmd>`) via `scripts/`;
-  daily pipeline 11:30, Telegram notify 12:00, weekly profile Sun 03:00;
+  daily pipeline 03:30, Telegram notify 12:00, weekly profile Sun 04:00;
   `flock` prevents overlapping runs.
 - **Hashtags as a separate matching point (owner request)**: hashtags are
   removed from content vectors and matched as their own cosine component,

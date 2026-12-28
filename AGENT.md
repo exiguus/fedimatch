@@ -219,9 +219,10 @@ CLI subcommands (local binary or `docker compose run --rm --no-deps fedimatch <c
 ./bin/fedimatch help      # usage
 ```
 
-Host cron (see `scripts/crontab.example`): daily pipeline 11:30, daily notify
-12:00, weekly profile Sunday 03:00. The scripts `flock` per job so overlapping
-runs never happen.
+Host cron (see `scripts/crontab.example`): daily pipeline 03:30, daily notify
+12:00 (also rebuilds the site via `sitegen` so the sent match appears on the
+website), weekly profile Sunday 04:00. The scripts `flock` per job so
+overlapping runs never happen.
 
 ## Code conventions
 

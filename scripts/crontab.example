@@ -5,11 +5,11 @@
 # the long-running website is started separately with: docker compose up -d
 # Create the host data directory once with: make data-dir
 
-# Daily pipeline (crawl -> maps -> match -> sitegen), 11:30.
-30 11 * * * /opt/fedimatch/scripts/daily-pipeline.sh >> /tmp/fedimatch-pipeline.log 2>&1
+# Daily pipeline (crawl -> maps -> match -> sitegen), 03:30.
+30 3 * * * /opt/fedimatch/scripts/daily-pipeline.sh >> /tmp/fedimatch-pipeline.log 2>&1
 
-# Daily match notification via Telegram, 12:00 noon.
+# Daily match notification via Telegram + site rebuild, 12:00 noon.
 0 12 * * * /opt/fedimatch/scripts/daily-notify.sh >> /tmp/fedimatch-notify.log 2>&1
 
-# Weekly owner profile refresh, Sundays 03:00.
-0 3 * * 0 /opt/fedimatch/scripts/weekly-profile.sh >> /tmp/fedimatch-profile.log 2>&1
+# Weekly owner profile refresh + site rebuild, Sundays 04:00.
+0 4 * * 0 /opt/fedimatch/scripts/weekly-profile.sh >> /tmp/fedimatch-profile.log 2>&1

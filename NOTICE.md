@@ -17,6 +17,14 @@ external data sources used by the project.
   diff.
 - **protect.txt**: derived from interest terms found in crawled profiles
   plus manual curation; project-internal data.
+- **Synonym groups** (`<lang>/synonyms-curated.txt`): hand-curated for
+  fedimatch (this project, MIT).
+- **Generated synonym groups** (`<lang>/synonyms.txt`): English from
+  [Open English WordNet 2026](https://github.com/globalwordnet/english-wordnet)
+  (CC BY 4.0, attribution in `en/LICENSE-synonyms.txt`); German from
+  [OpenThesaurus](https://www.openthesaurus.de/) (LGPL 3.0, notice in
+  `de/LICENSE-synonyms.txt`). Both fetched by `cmd/dict-gen` at pinned URLs
+  with sha256 checksums via `make dict-update`.
 
 ## Possible future sources (not currently embedded)
 

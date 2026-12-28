@@ -1,6 +1,10 @@
 # Docker Compose reads the gitignored .env file automatically:
 # - env_file injects all values into the container at runtime,
 # - ${PORT} below is interpolated from the same .env file (fallback: 8080).
+# Explicit project name prevents collisions with other projects that
+# also use a directory named "source".
+name: fedimatch
+
 services:
   fedimatch:
     build:

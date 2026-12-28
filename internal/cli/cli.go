@@ -347,12 +347,22 @@ type pipelineStep struct {
 }
 
 // matchScores scores all users and returns maps of account to score and to
-// similarity breakdown.
+// similarity breakdown. When me.md is absent (e.g. fresh install before the
+// first profile run), it returns empty maps so sitegen can still render the
+// site from whatever data exists.
 func matchScores(
 	cfg config.Config,
 	store *storage.Store,
 	logger *slog.Logger,
 ) (map[string]float64, map[string]model.Breakdown, error) {
+	owner, _, err := store.LoadMe()
+	if err != nil {
+		return nil, nil, fmt.Errorf("load owner profile: %w", err)
+	}
+	if owner == nil {
+		logger.Warn("me.md not found; generating site without match scores")
+		return make(map[string]float64), make(map[string]model.Breakdown), nil
+	}
 	scorer := matching.NewScorer(cfg, store, logger)
 	results, err := scorer.ScoreAll()
 	if err != nil {
