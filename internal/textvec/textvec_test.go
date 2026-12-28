@@ -136,13 +136,13 @@ func TestStripHTML(t *testing.T) {
 func TestTokensRemoveURLAndNumericNoise(t *testing.T) {
 	t.Parallel()
 	builder := textvec.NewBuilder()
-	tokens := builder.Tokens("Check https://social.example/@someone and www.example.com please")
+	tokens := builder.Tokens("Check https://social.example/@someone and www.example.com linux")
 	for _, noise := range []string{"https", "http", "www", "social", "example", "someone", "com"} {
 		if slices.Contains(tokens, noise) {
 			t.Errorf("expected URL token %q removed, got %v", noise, tokens)
 		}
 	}
-	if !slices.Contains(tokens, "check") || !slices.Contains(tokens, "please") {
+	if !slices.Contains(tokens, "check") || !slices.Contains(tokens, "linux") {
 		t.Errorf("expected real words kept, got %v", tokens)
 	}
 
@@ -154,13 +154,13 @@ func TestTokensRemoveURLAndNumericNoise(t *testing.T) {
 		t.Errorf("expected real words kept, got %v", numeric)
 	}
 
-	bare := builder.Tokens("visit example.com today")
+	bare := builder.Tokens("visit example.com rust")
 	for _, noise := range []string{"example", "com"} {
 		if slices.Contains(bare, noise) {
 			t.Errorf("expected bare domain token %q removed, got %v", noise, bare)
 		}
 	}
-	if !slices.Contains(bare, "visit") || !slices.Contains(bare, "today") {
+	if !slices.Contains(bare, "visit") || !slices.Contains(bare, "rust") {
 		t.Errorf("expected real words kept, got %v", bare)
 	}
 
@@ -247,5 +247,152 @@ func TestNewBuilderWithExtraDir(t *testing.T) {
 	missing := textvec.NewBuilderWithExtraDir(nil, filepath.Join(dir, "missing"))
 	if missingTokens := missing.Tokens("myword linux"); !slices.Contains(missingTokens, "myword") {
 		t.Errorf("expected missing dir to keep words, got %v", missingTokens)
+	}
+}
+
+func TestCosineWithSynonyms(t *testing.T) {
+	t.Parallel()
+
+	synonyms := map[string][]string{
+		"privacy":     {"private", "security"},
+		"private":     {"privacy", "security"},
+		"security":    {"privacy", "private"},
+		"photography": {"photo", "camera"},
+		"photo":       {"photography", "camera"},
+		"camera":      {"photography", "photo"},
+	}
+
+	t.Run("exact match unchanged", func(t *testing.T) {
+		t.Parallel()
+		left := textvec.Vector{"privacy": 1.0}
+		right := textvec.Vector{"privacy": 1.0}
+		got := textvec.CosineWithSynonyms(left, right, synonyms)
+		if got < 0.99 {
+			t.Errorf("expected cosine ~1 for exact match, got %v", got)
+		}
+	})
+
+	t.Run("synonym match gives partial credit", func(t *testing.T) {
+		t.Parallel()
+		left := textvec.Vector{"privacy": 1.0}
+		right := textvec.Vector{"private": 1.0}
+		got := textvec.CosineWithSynonyms(left, right, synonyms)
+		if got < 0.49 || got > 0.51 {
+			t.Errorf("expected cosine ~0.5 for synonym match, got %v", got)
+		}
+	})
+
+	t.Run("no match gives zero", func(t *testing.T) {
+		t.Parallel()
+		left := textvec.Vector{"privacy": 1.0}
+		right := textvec.Vector{"kubernetes": 1.0}
+		got := textvec.CosineWithSynonyms(left, right, synonyms)
+		if got != 0 {
+			t.Errorf("expected cosine 0 for unrelated terms, got %v", got)
+		}
+	})
+
+	t.Run("result capped at one", func(t *testing.T) {
+		t.Parallel()
+		left := textvec.Vector{"privacy": 1.0}
+		right := textvec.Vector{"privacy": 1.0, "private": 1.0}
+		got := textvec.CosineWithSynonyms(left, right, synonyms)
+		if got > 1.0 {
+			t.Errorf("expected cosine capped at 1.0, got %v", got)
+		}
+	})
+
+	t.Run("nil synonyms falls back to exact", func(t *testing.T) {
+		t.Parallel()
+		left := textvec.Vector{"privacy": 1.0}
+		right := textvec.Vector{"private": 1.0}
+		got := textvec.CosineWithSynonyms(left, right, nil)
+		if got != 0 {
+			t.Errorf("expected cosine 0 with nil synonyms (exact only), got %v", got)
+		}
+	})
+
+	t.Run("empty vectors give zero", func(t *testing.T) {
+		t.Parallel()
+		got := textvec.CosineWithSynonyms(textvec.Vector{}, textvec.Vector{"privacy": 1.0}, synonyms)
+		if got != 0 {
+			t.Errorf("expected cosine 0 for empty left vector, got %v", got)
+		}
+	})
+
+	t.Run("bidirectional synonym lookup", func(t *testing.T) {
+		t.Parallel()
+		left := textvec.Vector{"private": 1.0}
+		right := textvec.Vector{"privacy": 1.0}
+		got := textvec.CosineWithSynonyms(left, right, synonyms)
+		if got < 0.49 || got > 0.51 {
+			t.Errorf("expected cosine ~0.5 for reverse synonym match, got %v", got)
+		}
+	})
+}
+
+func TestBuilderCosineUsesSynonyms(t *testing.T) {
+	t.Parallel()
+	builder := textvec.NewBuilder()
+
+	// "privacy" and "private" are in the same embedded synset.
+	left := textvec.Vector{"privacy": 1.0}
+	right := textvec.Vector{"private": 1.0}
+
+	got := builder.Cosine(left, right)
+	if got <= 0 {
+		t.Errorf("expected builder.Cosine to give partial credit for synonyms, got %v", got)
+	}
+
+	// Package-level Cosine should NOT give synonym credit.
+	exact := textvec.Cosine(left, right)
+	if exact != 0 {
+		t.Errorf("expected package-level Cosine to give 0 for non-exact terms, got %v", exact)
+	}
+}
+
+func TestEmbeddedSynonymsLoaded(t *testing.T) {
+	t.Parallel()
+	builder := textvec.NewBuilder()
+
+	// "photography" and "photo" are in the same embedded synset.
+	left := textvec.Vector{"photography": 1.0}
+	right := textvec.Vector{"photo": 1.0}
+	got := builder.Cosine(left, right)
+	if got <= 0 {
+		t.Errorf("expected embedded synonyms to connect photography/photo, got %v", got)
+	}
+
+	// German synset: "datenschutz" and "privacy" are connected.
+	leftDE := textvec.Vector{"datenschutz": 1.0}
+	rightDE := textvec.Vector{"privacy": 1.0}
+	gotDE := builder.Cosine(leftDE, rightDE)
+	if gotDE <= 0 {
+		t.Errorf("expected embedded synonyms to connect datenschutz/privacy, got %v", gotDE)
+	}
+}
+
+func TestOverrideSynonyms(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	extra := "# comment\nmyword: yourword, theirword\n\ninvalid line without colon\n\n: emptyword\n"
+	if err := os.WriteFile(filepath.Join(dir, "extra_synonyms.txt"), []byte(extra), 0o644); err != nil {
+		t.Fatalf("write override: %v", err)
+	}
+	builder := textvec.NewBuilderWithExtraDir(nil, dir)
+
+	left := textvec.Vector{"myword": 1.0}
+	right := textvec.Vector{"yourword": 1.0}
+	got := builder.Cosine(left, right)
+	if got <= 0 {
+		t.Errorf("expected override synonyms to connect myword/yourword, got %v", got)
+	}
+
+	// Reverse direction should also work (bidirectional).
+	left2 := textvec.Vector{"theirword": 1.0}
+	right2 := textvec.Vector{"myword": 1.0}
+	got2 := builder.Cosine(left2, right2)
+	if got2 <= 0 {
+		t.Errorf("expected bidirectional override synonyms, got %v", got2)
 	}
 }

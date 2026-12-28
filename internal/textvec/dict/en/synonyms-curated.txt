@@ -1,0 +1,170 @@
+# English synonym groups. Hand-curated.
+# One synset per line: word: synonym1, synonym2, ...
+# All words in a group are interchangeable for matching (bidirectional).
+# Lines starting with # are comments. Extensible via TEXT_DICT_DIR.
+# This file is never overwritten by cmd/dict-gen; generated entries
+# live in synonyms.txt and are merged at load time.
+privacy: private, confidentiality, security, anonymity
+dataprotection: privacy, gdpr, dsgvo
+opensource: open-source, foss, floss, free-software
+linux: gnu, unix, open-source
+software: program, application, app, code
+programming: coding, development, software-development
+python: python3, coding
+javascript: js, nodejs, node
+rust: rustlang, programming
+kubernetes: k8s, container-orchestration
+docker: containers, containerization
+devops: infrastructure, ci-cd, automation
+security: infosec, cybersecurity, privacy
+hacking: security-research, pentesting, ctfs
+encryption: cryptography, crypto, pgp, gpg
+photo: photography, photos, imaging, camera
+photography: photo, photos, imaging, camera
+art: artwork, creative, design, illustration
+music: songs, audio, listening, playlist
+books: reading, literature, novels, book
+writing: blogging, author, stories, blog
+blog: blogging, writing, weblog
+travel: travelling, journey, trip, hiking
+hiking: trekking, outdoors, nature, walking
+nature: outdoors, hiking, environment, ecology
+environment: ecology, climate, sustainability, nature
+sustainability: sustainable, climate, environment, green
+climate: climate-change, environment, sustainability
+energy: renewable, solar, wind, power
+solar: photovoltaic, renewable, energy
+cycling: biking, bicycle, bike, rad
+running: jogging, running, sport, fitness
+fitness: sport, training, gym, exercise
+sport: sports, fitness, training, exercise
+coffee: espresso, cafe, kaffee, brewing
+tea: tee, chai, drinking
+food: cooking, recipes, cuisine, eating
+cooking: recipes, food, baking, cuisine
+baking: bread, cakes, cooking, recipes
+gardening: garden, plants, gardening, outdoors
+plants: gardening, garden, botany, nature
+science: research, scientific, physics, chemistry
+physics: science, quantum, physics
+math: mathematics, maths, numbers
+ai: artificial-intelligence, machine-learning, ml, ki
+machine-learning: ml, ai, deep-learning, neural-networks
+data: datasets, database, analytics, big-data
+privacy-tools: vpn, tor, encryption, anonymity
+selfhosting: self-hosted, homelab, server, hosting
+homelab: selfhosting, server, hosting, infrastructure
+server: hosting, selfhosting, infrastructure, homelab
+fediverse: mastodon, activitypub, federation, federated
+mastodon: fediverse, activitypub, toots, federated
+activitypub: fediverse, mastodon, federation
+federation: fediverse, federated, activitypub
+decentralization: decentralized, federated, p2p, distributed
+p2p: peer-to-peer, decentralization, distributed, torrent
+opensource-software: foss, floss, open-source, libre
+freesoftware: free-software, foss, gnu, libre
+gnu: free-software, foss, linux, libre
+web: www, internet, webdev, browser
+internet: web, network, online, www
+browser: firefox, chrome, web, internet
+firefox: browser, mozilla, web
+chrome: browser, chromium, google, web
+mozilla: firefox, browser, open-source
+android: mobile, smartphone, google, os
+ios: apple, iphone, mobile, smartphone
+apple: ios, macos, iphone, mac
+windows: microsoft, pc, operating-system
+macos: apple, mac, operating-system, osx
+operating-system: os, linux, windows, macos
+desktop: linux-desktop, kde, gnome, window-manager
+kde: desktop, plasma, qt, linux-desktop
+gnome: desktop, gtk, linux-desktop
+terminal: cli, shell, command-line, console
+shell: terminal, cli, bash, zsh, console
+bash: shell, terminal, scripting, cli
+vim: editor, neovim, text-editor, coding
+emacs: editor, text-editor, lisp, coding
+editor: vim, emacs, ide, text-editor
+ide: editor, coding, development, programming
+git: version-control, github, gitlab, coding
+github: git, gitlab, code-hosting, opensource
+gitlab: git, github, devops, ci-cd
+selfhosted: selfhosting, homelab, foss, privacy
+vpn: privacy, security, tunneling, wireguard
+tor: anonymity, privacy, onion, darknet
+wireguard: vpn, networking, security
+networking: network, infrastructure, routing, dns
+dns: networking, domains, infrastructure
+email: mail, imap, smtp, messaging
+messaging: chat, im, email, communication
+chat: messaging, im, communication, talk
+social-media: social, networking, fediverse, community
+community: social, forum, group, networking
+forum: community, discussion, board, social
+podcast: podcasting, audio, shows, episodes
+podcasting: podcast, audio, shows, streaming
+streaming: video, twitch, youtube, broadcasting
+video: videos, streaming, youtube, film
+youtube: video, streaming, videos, channel
+film: movies, cinema, video, photography
+movies: film, cinema, videos, watching
+books-reading: books, reading, literature, novels
+reading: books, literature, novels, book
+learning: education, study, course, tutorial
+education: learning, teaching, course, school
+course: learning, tutorial, education, training
+tutorial: guide, howto, learning, course
+guide: tutorial, howto, documentation, manual
+documentation: docs, guide, manual, reference
+manual: documentation, guide, reference, handbook
+reference: documentation, manual, docs, handbook
+research: science, study, paper, academic
+academic: research, university, science, study
+university: academic, college, education, research
+language: languages, linguistics, translation, sprachlearning
+languages: language, linguistics, polyglot, translation
+translation: language, languages, localization, i18n
+localization: l10n, translation, i18n, language
+internationalization: i18n, localization, translation, language
+gaming: games, video-games, gaming, play
+games: gaming, video-games, play, gameplay
+video-games: gaming, games, gameplay, pc-gaming
+pc-gaming: gaming, video-games, games, steam
+steam: pc-gaming, gaming, games, valve
+board-games: tabletop, gaming, games, rpg
+rpg: roleplaying, tabletop, gaming, dnd
+dnd: rpg, tabletop, roleplaying, gaming
+roleplaying: rpg, tabletop, dnd, gaming
+tabletop: board-games, rpg, gaming, miniatures
+miniatures: tabletop, warhammer, painting, hobby
+painting: art, miniatures, drawing, creative
+drawing: art, painting, illustration, sketching
+illustration: art, drawing, design, creative
+design: art, ux, ui, graphic-design
+graphic-design: design, art, illustration, creative
+ux: design, ui, user-experience, product-design
+ui: design, ux, user-interface, frontend
+frontend: web-development, ui, ux, javascript
+backend: server, api, database, infrastructure
+fullstack: frontend, backend, web-development, programming
+web-development: webdev, frontend, backend, fullstack
+webdev: web-development, frontend, backend, html
+html: webdev, css, web-development, frontend
+css: html, webdev, frontend, styling
+api: rest, backend, development, programming
+rest: api, backend, web-services, http
+database: sql, data, backend, storage
+sql: database, data, query, backend
+storage: database, backup, infrastructure, selfhosting
+backup: storage, data, infrastructure, selfhosting
+monitoring: observability, infrastructure, devops, metrics
+observability: monitoring, metrics, logging, infrastructure
+logging: monitoring, observability, infrastructure, devops
+metrics: monitoring, observability, prometheus, grafana
+prometheus: monitoring, metrics, grafana, observability
+grafana: monitoring, metrics, prometheus, dashboards
+dashboards: grafana, monitoring, metrics, visualization
+visualization: data-viz, dashboards, graphs, charts
+data-viz: visualization, dashboards, charts, graphs
+charts: visualization, graphs, data-viz, dashboards
+graphs: charts, visualization, data-viz, networks

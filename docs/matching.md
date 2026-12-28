@@ -45,32 +45,59 @@ Text is converted to interest terms by the following rules, in order:
 
 ### Dictionary files
 
-The stopword and verb lists are **dictionary files**, one word per line
-(`#` comments allowed), embedded into the binary from
-`internal/textvec/dict/`:
+The stopword, verb and synonym lists are **dictionary files**, embedded into
+the binary from `internal/textvec/dict/`:
 
 ```text
 internal/textvec/dict/
-├── en/stopwords.txt   ├── en/verbs.txt
-├── de/stopwords.txt   ├── de/verbs.txt
-└── protect.txt        words that external lists must never remove
+├── en/stopwords.txt          ├── en/verbs.txt
+├── en/synonyms-curated.txt   ├── en/synonyms.txt (generated)
+├── en/LICENSE-synonyms.txt   (CC BY 4.0 attribution)
+├── de/stopwords.txt          ├── de/verbs.txt
+├── de/synonyms-curated.txt   ├── de/synonyms.txt (generated)
+├── de/LICENSE-synonyms.txt   (LGPL 3.0 notice)
+└── protect.txt               words that external lists must never remove
 ```
 
-All embedded lists are unioned into one drop list at startup. Three ways to
-extend or update it:
+All embedded stopword/verb lists are unioned into one drop list at startup.
+The synonym files use a different format: one synset per line as
+`word: syn1, syn2, ...`. Every word in a group maps to all other members
+(bidirectional lookup), so `privacy: private, security` means `privacy`
+matches `private` and `security`, and vice versa.
+
+Synonym data comes in two files per language, both loaded and merged at
+startup:
+
+- **`synonyms-curated.txt`** — hand-curated fedimatch-specific groups
+  (never overwritten by the generator).
+- **`synonyms.txt`** — generated from external sources by
+  `cmd/dict-gen`: English from Open English WordNet 2026 (CC BY 4.0,
+  ~19k noun+adjective synsets), German from OpenThesaurus (LGPL 3.0,
+  ~25k groups). License notices live in `dict/<lang>/LICENSE-synonyms.txt`.
+
+Three ways to extend or update the dictionaries:
 
 - **Inline**: `TEXT_EXTRA_STOPWORDS` (comma-separated words in `.env`).
 - **Override directory**: `TEXT_DICT_DIR` points to a directory whose `*.txt`
-  files (directly inside it, any names) are **appended** to the drop list at
-  startup — the "fed from external sources" path without rebuilding. Missing
-  or unreadable entries are skipped; config validates the directory itself.
-- **Update the embedded lists**: `make dict-update` runs
-  `scripts/dict-update.sh`, which downloads curated external lists
-  (checksum-pinned), removes everything in `dict/protect.txt` (real match
-  terms that aggressive lists would drop, e.g. `open`, `self`, `web`) and
-  merges the rest into the embedded stopword files. The script is
-  idempotent and never runs automatically — the owner runs it deliberately
-  and commits the result as a reviewable diff.
+  files (directly inside it, any names) are **appended** at startup — word
+  lists (one word per line) extend the drop list, synonym files
+  (`word: syn1, syn2` format) extend the synonym groups. Missing or
+  unreadable entries are skipped; config validates the directory itself.
+- **Regenerate the embedded lists**: `make dict-update` runs
+  `go run ./cmd/dict-gen all`, which regenerates both stopwords and
+  synonyms from pinned external sources (SHA256-checksum verified):
+  - **Stopwords**: downloads stopwords-iso lists, merges them into the
+    existing `stopwords.txt` as a sorted union, and removes everything in
+    `dict/protect.txt` (real match terms that aggressive lists would drop,
+    e.g. `open`, `self`, `web`).
+  - **Synonyms**: downloads OEWN (EN) and OpenThesaurus (DE), filters to
+    single-word alphabetic terms, and writes fresh `synonyms.txt` files.
+    Hand-curated `synonyms-curated.txt` files are never touched.
+
+  The tool is idempotent and never runs automatically — the owner runs it
+  deliberately and commits the result as a reviewable diff. Verb lists
+  (`dict/<lang>/verbs.txt`) stay hand-curated: no comparably clean
+  permissive external source exists, especially for German.
 
 The library research behind this mechanism (and why no off-the-shelf Go
 NLP library is used) is documented in
@@ -189,6 +216,20 @@ All four are named constants in `internal/matching/matching.go`. Every
 candidate's `Result` carries a `model.Breakdown` with the four components
 (category, section, cosine, weight) and the total similarity.
 
+### Synonym-aware word matching
+
+The two **word** components use `Builder.Cosine`
+(`textvec.CosineWithSynonyms`), which gives **partial credit**
+(`synonymWeight = 0.5`) when a term in one vector has a synonym present in
+the other vector. Exact matches always count full weight. For example, an
+owner interest in `privacy` partially matches a user keyword `private`
+because both belong to the same hand-curated synset in
+`dict/en/synonyms.txt`. The result is capped at 1.0.
+
+The two **hashtag** components use the package-level `textvec.Cosine`
+(exact matching only): hashtags are explicit labels chosen by the author
+and are matched as-is, without synonym expansion.
+
 ## 4. Score (`matching.scoreUser`)
 
 ```text
@@ -263,7 +304,7 @@ up to 2 shared hashtags (`shared hashtag: #tag`) — both looked up across
 | `PROFILE_CONNECTIONS_LIMIT` | follow/follower lists fetched for the owner |
 | `CRAWL_STATUSES_PER_USER` | statuses fetched per crawled user (first page) |
 | `TEXT_EXTRA_STOPWORDS` | additional words to drop during tokenization |
-| `TEXT_DICT_DIR` | directory whose `*.txt` files are appended to the drop list at startup |
+| `TEXT_DICT_DIR` | directory whose `*.txt` files extend the drop list and synonym groups at startup |
 | `MATCH_HIGHLIGHT_SCORE` | score threshold for top-match highlighting on the website (display only) |
 | `CRAWL_INSTANCE_BLACKLIST` | domain suffixes excluded from crawling, matching and maps |
 
@@ -278,6 +319,17 @@ document.
   `TEXT_DICT_DIR` and `make dict-update` (with `dict/protect.txt` guarding
   real match terms). A real POS tagger could replace the lists later (most
   Go taggers are English-only, which would not cover German content).
+- **Synonym matching is list-based and shallow**: only words in the same
+  synset get partial credit (0.5×). The generated lists come from Open
+  English WordNet (EN, ~19k synsets) and OpenThesaurus (DE, ~25k groups);
+  hand-curated additions live in `synonyms-curated.txt`. Polysemous words
+  appear in multiple synsets, so synonym credit can be noisy for
+  ambiguous terms. Mitigation: `TEXT_DICT_DIR` for deployment-specific
+  additions, `synonyms-curated.txt` for high-value fediverse terms.
+- **Synonym credit can inflate scores**: when multiple terms in one vector
+  are synonyms of a single term in the other vector, each pair contributes
+  partial credit. The result is capped at 1.0 per component, but the
+  effective similarity may be higher than exact-match cosine alone.
 - **URLs are fully ignored**: interests that appear only inside a link do not
   count. Words at sentence boundaries that coincide with an allowed TLD can be
   lost (mitigated by the TLD allowlist).
@@ -285,7 +337,8 @@ document.
   they look like ordinary tags but rarely match anyone.
 - **Hashtag matching is exact-tag**: since tags are used as-is, `#OpenSource`
   and `#open-source` are different terms and do not match each other (before
-  the as-is change, camel-case splitting merged such variants).
+  the as-is change, camel-case splitting merged such variants). Synonym
+  expansion does not apply to hashtags.
 - **snac and similar instances** expose no follow graph: the network signal is
   0 there and the owner follow list is empty, so content + hashtag similarity
   carries matching.

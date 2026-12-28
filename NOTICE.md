@@ -10,7 +10,7 @@ external data sources used by the project.
   design decision and are maintained directly in git.
 - **Stopword refresh feed**: [stopwords-iso](https://github.com/stopwords-iso)
   (`stopwords-en`, `stopwords-de`), whose collections state "you are free to
-  use this collection any way you like". Fetched by `scripts/dict-update.sh`
+  use this collection any way you like". Fetched by `cmd/dict-gen`
   at pinned URLs with sha256 checksums; merged words exclude
   `dict/protect.txt` (real interest terms that upstream lists wrongly class
   as stopwords). The feed is opt-in: run `make dict-update` and review the

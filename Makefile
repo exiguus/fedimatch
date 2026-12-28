@@ -70,7 +70,9 @@ profile:
 run: build
 	./bin/fedimatch
 
-# Refresh the embedded stopword lists from pinned external sources
-# (checksum-verified, protect-list applied; review the diff before committing)
+# Regenerate the embedded dictionary files (stopwords + synonyms) from
+# pinned external sources (checksum-verified, protect-list applied for
+# stopwords; review the diff before committing).
+# Subcommands: go run ./cmd/dict-gen stopwords | synonyms | all
 dict-update:
-	./scripts/dict-update.sh
+	go run ./cmd/dict-gen all

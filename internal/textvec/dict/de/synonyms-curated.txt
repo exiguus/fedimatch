@@ -1,0 +1,170 @@
+# German synonym groups. Hand-curated.
+# One synset per line: word: synonym1, synonym2, ...
+# All words in a group are interchangeable for matching (bidirectional).
+# Lines starting with # are comments. Extensible via TEXT_DICT_DIR.
+# This file is never overwritten by cmd/dict-gen; generated entries
+# live in synonyms.txt and are merged at load time.
+privacy: datenschutz, privatsphäre, privatheit, sikkerheit
+datenschutz: privacy, gdpr, dsgvo, privatsphäre
+privatsphäre: privacy, datenschutz, privatheit
+opensource: open-source, foss, floss, freie-software
+linux: gnu, unix, open-source
+software: programm, anwendung, app, code
+programmieren: coding, entwicklung, softwareentwicklung
+programmierung: programmieren, coding, entwicklung
+python: python3, programmieren, coding
+javascript: js, nodejs, node
+rust: rustlang, programmieren
+kubernetes: k8s, container-orkestrierung
+docker: container, containerisierung
+devops: infrastruktur, ci-cd, automatisierung
+security: infosec, cybersecurity, it-sicherheit, privacy
+hacking: security-forschung, pentesting, ctfs
+verschlüsselung: kryptografie, crypto, pgp, gpg
+kryptografie: verschlüsselung, crypto, kryptographie
+foto: fotografie, photos, imaging, kamera
+fotografie: foto, photos, imaging, kamera
+kunst: kunstwerk, kreativ, design, illustration
+musik: songs, audio, playlist, hören
+bücher: lesen, literatur, romane, buch
+lesen: bücher, literatur, romane, buch
+schreiben: bloggen, autor,geschichten, blog
+blog: bloggen, schreiben, weblog
+reisen: reise, urlaub, trip, wanderung
+wandern: trekking, outdoors, natur, spazieren
+natur: outdoors, wandern, umwelt, ökologie
+umwelt: ökologie, klima, nachhaltigkeit, natur
+nachhaltigkeit: nachhaltig, klima, umwelt, grün
+klima: klima-wandel, umwelt, nachhaltigkeit
+energie: erneuerbar, solar, wind, kraft
+solar: photovoltaik, erneuerbar, energie
+radfahren: rad, fahrrad, bike, cycling
+laufen: joggen, sport, fitness, running
+fitness: sport, training, gym, übungen
+sport: fitness, training, übungen, bewegung
+kaffee: espresso, cafe, kochen, brühen
+tee: chai, trinken, getränk
+essen: kochen, rezepte, küche, nahrung
+kochen: rezepte, essen, backen, küche
+backen: brot, kuchen, kochen, rezepte
+gärtnern: garten, pflanzen, outdoors
+pflanzen: gärtnern, garten, botanik, natur
+wissenschaft: forschung, wissenschaftlich, physik, chemie
+physik: wissenschaft, quantum, physik
+mathe: mathematik, zahlen, matematik
+ki: künstliche-intelligenz, machine-learning, ml, ai
+machine-learning: ml, ki, deep-learning, neuronale-netze
+daten: datensätze, datenbank, analytics, big-data
+selbsthosten: selfhosting, homelab, server, hosting
+homelab: selbsthosten, server, hosting, infrastruktur
+server: hosting, selbsthosten, infrastruktur, homelab
+fediverse: mastodon, activitypub, föderation, föderiert
+mastodon: fediverse, activitypub, toots, föderiert
+activitypub: fediverse, mastodon, föderation
+föderation: fediverse, föderiert, activitypub
+dezentralisierung: dezentral, föderiert, p2p, verteilt
+p2p: peer-to-peer, dezentralisierung, verteilt, torrent
+freie-software: free-software, foss, gnu, libre
+gnu: freie-software, foss, linux, libre
+web: www, internet, webdev, browser
+internet: web, netzwerk, online, www
+browser: firefox, chrome, web, internet
+firefox: browser, mozilla, web
+chrome: browser, chromium, google, web
+mozilla: firefox, browser, open-source
+android: mobile, smartphone, google, os
+ios: apple, iphone, mobile, smartphone
+apple: ios, macos, iphone, mac
+windows: microsoft, pc, betreibssystem
+macos: apple, mac, betreibssystem, osx
+betreibssystem: os, linux, windows, macos
+desktop: linux-desktop, kde, gnome, fenstermanager
+kde: desktop, plasma, qt, linux-desktop
+gnome: desktop, gtk, linux-desktop
+terminal: cli, shell, kommandozeile, konsole
+shell: terminal, cli, bash, zsh, konsole
+bash: shell, terminal, scripting, cli
+vim: editor, neovim, texteditor, coding
+emacs: editor, texteditor, lisp, coding
+editor: vim, emacs, ide, texteditor
+ide: editor, coding, entwicklung, programmieren
+git: versionskontrolle, github, gitlab, coding
+github: git, gitlab, code-hosting, opensource
+gitlab: git, github, devops, ci-cd
+selbstgehostet: selbsthosten, homelab, foss, privacy
+vpn: privacy, security, tunneling, wireguard
+tor: anonymität, privacy, onion, darknet
+wireguard: vpn, netzwerk, security
+netzwerk: networking, infrastruktur, routing, dns
+dns: netzwerk, domains, infrastruktur
+email: mail, imap, smtp, nachrichten
+nachrichten: chat, im, email, kommunikation
+chat: nachrichten, im, kommunikation, reden
+social-media: social, networking, fediverse, community
+community: social, forum, gruppe, networking
+forum: community, diskussion, board, social
+podcast: podcasting, audio, sendungen, episoden
+podcasting: podcast, audio, sendungen, streaming
+streaming: video, twitch, youtube, übertragung
+video: videos, streaming, youtube, film
+youtube: video, streaming, videos, kanal
+film: filme, kino, video, fotografie
+filme: film, kino, videos, schauen
+lernen: bildung, studium, kurs, tutorial
+bildung: lernen, lehre, kurs, schule
+kurs: lernen, tutorial, bildung, training
+tutorial: anleitung, howto, lernen, kurs
+anleitung: tutorial, howto, dokumentation, handbuch
+dokumentation: docs, anleitung, handbuch, referenz
+handbuch: dokumentation, anleitung, referenz, manual
+referenz: dokumentation, handbuch, docs, manual
+forschung: wissenschaft, studie, paper, akademisch
+akademisch: forschung, universität, wissenschaft, studie
+universität: akademisch, hochschule, bildung, forschung
+sprache: sprachen, linguistik, übersetzung
+sprachen: sprache, linguistik, polyglot, übersetzung
+übersetzung: sprache, sprachen, lokalisierung, i18n
+lokalisierung: l10n, übersetzung, i18n, sprache
+internationalisierung: i18n, lokalisierung, übersetzung, sprache
+gaming: spiele, videospiele, gaming, spielen
+spiele: gaming, videospiele, spielen, gameplay
+videospiele: gaming, spiele, gameplay, pc-gaming
+pc-gaming: gaming, videospiele, spiele, steam
+steam: pc-gaming, gaming, spiele, valve
+brettspiele: tabletop, gaming, spiele, rpg
+rpg: rollenspiel, tabletop, gaming, dnd
+dnd: rpg, tabletop, rollenspiel, gaming
+rollenspiel: rpg, tabletop, dnd, gaming
+tabletop: brettspiele, rpg, gaming, miniaturen
+miniaturen: tabletop, warhammer, bemalen, hobby
+bemalen: kunst, miniaturen, zeichnen, kreativ
+zeichnen: kunst, bemalen, illustration, skizzieren
+illustration: kunst, zeichnen, design, kreativ
+design: kunst, ux, ui, grafikdesign
+grafikdesign: design, kunst, illustration, kreativ
+ux: design, ui, nutzererfahrung, produktdesign
+ui: design, ux, nutzeroberfläche, frontend
+frontend: webentwicklung, ui, ux, javascript
+backend: server, api, datenbank, infrastruktur
+fullstack: frontend, backend, webentwicklung, programmieren
+webentwicklung: webdev, frontend, backend, fullstack
+webdev: webentwicklung, frontend, backend, html
+html: webdev, css, webentwicklung, frontend
+css: html, webdev, frontend, styling
+api: rest, backend, entwicklung, programmieren
+rest: api, backend, web-services, http
+datenbank: sql, daten, backend, speicher
+sql: datenbank, daten, abfrage, backend
+speicher: datenbank, backup, infrastruktur, selbsthosten
+backup: speicher, daten, infrastruktur, selbsthosten
+monitoring: beobachtbarkeit, infrastruktur, devops, metriken
+beobachtbarkeit: monitoring, metriken, logging, infrastruktur
+logging: monitoring, beobachtbarkeit, infrastruktur, devops
+metriken: monitoring, beobachtbarkeit, prometheus, grafana
+prometheus: monitoring, metriken, grafana, beobachtbarkeit
+grafana: monitoring, metriken, prometheus, dashboards
+dashboards: grafana, monitoring, metriken, visualisierung
+visualisierung: data-viz, dashboards, graphen, diagramme
+data-viz: visualisierung, dashboards, diagramme, graphen
+diagramme: visualisierung, graphen, data-viz, dashboards
+graphen: diagramme, visualisierung, data-viz, netzwerke

@@ -56,9 +56,13 @@ const urlTLDs = `com|org|net|io|dev|de|social|online|club|site|space|` +
 const handlePattern = `@?[a-z0-9._%+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+`
 
 // The stopword and verb word lists (English and German) live in dict/ and
-// are embedded via go:embed (see dict.go); scripts/dict-update.sh refreshes
+// are embedded via go:embed (see dict.go); cmd/dict-gen refreshes
 // the stopword lists from pinned external sources, and TEXT_DICT_DIR can
 // append further words at startup.
+
+// synonymWeight is the partial credit given when two terms are synonyms
+// instead of exact matches during cosine similarity.
+const synonymWeight = 0.5
 
 // Vector maps a term to its accumulated weight.
 type Vector map[string]float64
@@ -66,10 +70,11 @@ type Vector map[string]float64
 // Builder tokenizes text and accumulates weighted terms into vectors.
 type Builder struct {
 	stopwords map[string]struct{}
+	synonyms  map[string][]string
 }
 
 // NewBuilder returns a Builder with the embedded English and German
-// stopword, noise and verb lists.
+// stopword, noise, verb and synonym lists.
 func NewBuilder() *Builder {
 	return NewBuilderWithExtra(nil)
 }
@@ -94,7 +99,11 @@ func NewBuilderWithExtraDir(extra []string, dir string) *Builder {
 	for word := range overrideWords(dir) {
 		stop[word] = struct{}{}
 	}
-	return &Builder{stopwords: stop}
+	synonyms := embeddedSynonyms()
+	for word, syns := range overrideSynonyms(dir) {
+		synonyms[word] = append(synonyms[word], syns...)
+	}
+	return &Builder{stopwords: stop, synonyms: synonyms}
 }
 
 // Tokens splits text into lowercase alphanumeric tokens. Before splitting,
@@ -189,6 +198,67 @@ func Cosine(left, right Vector) float64 {
 		return 0
 	}
 	return dot / (math.Sqrt(normLeft) * math.Sqrt(normRight))
+}
+
+// CosineWithSynonyms returns the cosine similarity of two vectors, giving
+// partial credit (synonymWeight) when a term in one vector has a synonym
+// present in the other vector. Exact matches always count full weight. The
+// result is capped at 1.0. It returns 0 when either vector is empty or
+// synonyms is nil (falling back to exact matching).
+func CosineWithSynonyms(left, right Vector, synonyms map[string][]string) float64 {
+	if len(left) == 0 || len(right) == 0 {
+		return 0
+	}
+	if len(synonyms) == 0 {
+		return Cosine(left, right)
+	}
+	dot := 0.0
+	normLeft := 0.0
+	normRight := 0.0
+	for _, weightLeft := range left {
+		normLeft += weightLeft * weightLeft
+	}
+	for _, weightRight := range right {
+		normRight += weightRight * weightRight
+	}
+	if normLeft == 0 || normRight == 0 {
+		return 0
+	}
+	for termLeft, weightLeft := range left {
+		for termRight, weightRight := range right {
+			switch {
+			case termLeft == termRight:
+				dot += weightLeft * weightRight
+			case areSynonyms(synonyms, termLeft, termRight):
+				dot += synonymWeight * weightLeft * weightRight
+			}
+		}
+	}
+	result := dot / (math.Sqrt(normLeft) * math.Sqrt(normRight))
+	if result > 1.0 {
+		return 1.0
+	}
+	return result
+}
+
+// areSynonyms reports whether termA and termB belong to the same synonym
+// group. The synonyms map is bidirectional (every member lists all other
+// members), so checking one direction is sufficient.
+func areSynonyms(synonyms map[string][]string, termA, termB string) bool {
+	for _, syn := range synonyms[termA] {
+		if syn == termB {
+			return true
+		}
+	}
+	return false
+}
+
+// Cosine returns the cosine similarity of two vectors using the builder's
+// synonym groups for partial-credit matching. Word vectors benefit from
+// synonym expansion; hashtag vectors should use the package-level Cosine
+// since tags are matched as-is.
+func (b *Builder) Cosine(left, right Vector) float64 {
+	return CosineWithSynonyms(left, right, b.synonyms)
 }
 
 // Top returns the n highest-weighted terms of the vector as keywords,

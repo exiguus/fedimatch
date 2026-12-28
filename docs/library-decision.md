@@ -193,30 +193,94 @@ Goals: word lists for both languages that can be updated and fed from
 external sources, without runtime remote-fetch supply-chain risk and while
 keeping the static `CGO_ENABLED=0` binary self-contained. Implemented in
 `internal/textvec/dict.go` + `internal/textvec/dict/`, `TEXT_DICT_DIR`,
-`scripts/dict-update.sh` (`make dict-update`) and `dict/protect.txt`;
+`cmd/dict-gen` (`make dict-update`) and `dict/protect.txt`;
 see docs/matching.md section 1 for the user-facing reference.
 
 ```text
 internal/textvec/dict/
-  en/stopwords.txt     # embedded default (go:embed), hand-curated + external additions
-  en/verbs.txt         # embedded default, hand-curated (WordNet download was blocked)
-  de/stopwords.txt     # embedded default, hand-curated + external additions
-  de/verbs.txt         # embedded default, hand-curated (no clean external source)
-  protect.txt          # real match terms the update script must never remove
+  en/stopwords.txt          # hand-curated base + stopwords-iso additions (protect-list applied)
+  en/verbs.txt              # hand-curated (no clean permissive external source)
+  en/synonyms-curated.txt   # hand-curated fedimatch-specific synsets (never overwritten)
+  en/synonyms.txt           # generated from OEWN 2026 (CC BY 4.0), ~19k groups
+  en/LICENSE-synonyms.txt   # CC BY 4.0 attribution
+  de/stopwords.txt          # hand-curated base + stopwords-iso additions (protect-list applied)
+  de/verbs.txt              # hand-curated (no clean permissive external source)
+  de/synonyms-curated.txt   # hand-curated fedimatch-specific synsets (never overwritten)
+  de/synonyms.txt           # generated from OpenThesaurus (LGPL 3.0), ~25k groups
+  de/LICENSE-synonyms.txt   # LGPL 3.0 notice
+  protect.txt               # real match terms the generator must never remove
 ```
 
-- **Embedded defaults** via `go:embed`: the binary stays self-contained;
-  lists are versioned in git, so every update is a reviewable diff. All
-  embedded lists are unioned into one drop list at startup.
-- **Update path**: `make dict-update` fetches the chosen upstream sources at
-  pinned URLs with checksums and merges them into the embedded stopword
-  files, minus the protect list — updates enter through code review, never
-  silently at runtime. The script is idempotent and never runs automatically.
-- **Owner override**: an optional local directory (`TEXT_DICT_DIR`) whose
-  `*.txt` files are *appended* at startup — this is the "fed from external
-  sources" path for the owner without remote fetching; `TEXT_EXTRA_STOPWORDS`
-  keeps working as the quick inline variant.
-- **Semantics unchanged**: same filter order as before (docs/matching.md
-  section 1); only the list *origin* changed. The 2×2 weighting model
-  (words/hashtags x profile/content, weights 0.36/0.24/0.24/0.16) is
-  implemented as well and documented in docs/matching.md sections 2–3.
+### One generator: `cmd/dict-gen`
+
+A single Go tool replaces the former bash script (`scripts/dict-update.sh`)
+and the separate synonym generator. Subcommands:
+
+```text
+go run ./cmd/dict-gen stopwords   # stopwords-iso → <lang>/stopwords.txt
+go run ./cmd/dict-gen synonyms    # OEWN + OpenThesaurus → <lang>/synonyms.txt
+go run ./cmd/dict-gen all         # both (= make dict-update)
+```
+
+All downloads are SHA256-checksum verified against pinned constants; a
+changed upstream aborts until the checksum is deliberately reviewed. The
+tool never runs automatically — the owner runs it deliberately and commits
+the result as a reviewable git diff.
+
+### Stopwords: merge into existing file
+
+`dict-gen stopwords` downloads the stopwords-iso lists, unions them with
+the existing `stopwords.txt` words, subtracts `dict/protect.txt` (real
+match terms that aggressive lists wrongly class as stopwords), and writes
+the result back sorted. The protect list wins over the whole merged
+result: a protected word is never a stopword.
+
+### Synonyms: separate curated + generated files
+
+`dict-gen synonyms` writes fresh `synonyms.txt` files from external
+sources. Hand-curated additions live in `synonyms-curated.txt`, which the
+tool never touches; the loader merges both at startup. This keeps curated
+fediverse-specific terms (privacy, opensource, fediverse, selfhosting, …)
+stable across regenerations.
+
+- **English**: Open English WordNet 2026 (CC BY 4.0), noun + adjective
+  synsets only (~19k groups after filtering to single-word alphabetic
+  lemmas). Verbs are excluded because the matching drops them anyway.
+- **German**: OpenThesaurus CSV via oanstein/openthesaurus.csv
+  (LGPL 3.0 dual-license option, ~25k groups). License notice in
+  `dict/de/LICENSE-synonyms.txt`.
+
+Format: one synset per line as `word: syn1, syn2, ...`. Loading is
+bidirectional — every member maps to all other members.
+
+### Verb lists: hand-curated only
+
+No comparably clean permissive external source exists for verbs,
+especially for German (see section 7). `dict/<lang>/verbs.txt` is edited
+directly; every change is a reviewable git diff.
+
+### Matching integration
+
+Synonym groups feed `textvec.CosineWithSynonyms` for the two **word**
+components: exact matches count full weight, synonym matches count
+`synonymWeight = 0.5`. The two **hashtag** components keep exact-only
+`textvec.Cosine` (tags are matched as-is). The result is capped at 1.0.
+See docs/matching.md section 3.
+
+### Owner override
+
+An optional local directory (`TEXT_DICT_DIR`) whose `*.txt` files are
+*appended* at startup — word lists extend the drop list, synonym files
+extend the synonym groups. `TEXT_EXTRA_STOPWORDS` keeps working as the
+quick inline variant.
+
+### Why no runtime NLP library
+
+The library research (section 2) found no single Go library covering the
+requirements. The evaluated synonym libraries (bobadilla-tech/thesaurus-go,
+coreruleset/wnram, raitucarp/gown, fluhus/gostuff) were either too
+new/unproven, too heavy (~80-90MB RAM), English-only, or needed external
+data files. Open German WordNet (ODenet) is CC BY-SA (ShareAlike),
+incompatible with the MIT license. Embedded dict files generated at build
+time fit the project's self-contained binary and reviewable-diff
+philosophy with zero runtime dependencies.

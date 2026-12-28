@@ -258,7 +258,7 @@ change. In short:
 - **Dictionary mechanism (owner request)**: stopword/verb lists moved from
   Go constants to embedded word files (`internal/textvec/dict/`), unioned
   into one drop list. `TEXT_DICT_DIR` appends external `*.txt` lists at
-  startup, `make dict-update` (`scripts/dict-update.sh`) merges pinned
+  startup, `make dict-update` (`cmd/dict-gen`) merges pinned
   external sources minus `dict/protect.txt` (guards real match terms like
   `open`, `self`, `web` that stopwords-iso would drop). No NLP library
   adopted — see `docs/library-decision.md` (jdkato/prose archived, German
@@ -554,6 +554,48 @@ change. In short:
   zero disables, negative falls back, hard cap holds; warnings table rows
   for 0 (no warning) and -1 (warning). Verified live in the binary and in
   a one-shot container run.
+- **Synonym-aware word matching (owner request)**: hand-curated synonym
+  groups in `dict/<lang>/synonyms-curated.txt` plus generated groups in
+  `dict/<lang>/synonyms.txt` (from `cmd/dict-gen`: OEWN 2026/CC BY 4.0
+  for EN ~19k synsets, OpenThesaurus/LGPL 3.0 for DE ~25k groups) give
+  partial credit (`synonymWeight = 0.5`) in word-vector cosine via
+  `textvec.CosineWithSynonyms` / `Builder.Cosine`. Hashtag cosine stays
+  exact-only. No runtime NLP library adopted — the evaluated candidates
+  (bobadilla-tech/thesaurus-go, coreruleset/wnram, raitucarp/gown,
+  fluhus/gostuff) were either too new/unproven, too heavy, or English-only.
+  German uses OpenThesaurus under its LGPL dual-license option (notice in
+  `dict/de/LICENSE-synonyms.txt`); English uses OEWN under CC BY 4.0
+  (notice in `dict/en/LICENSE-synonyms.txt`). See
+  `docs/library-decision.md` section 8 for the full research. Synonym lists
+  are extensible via `TEXT_DICT_DIR` and `synonyms-curated.txt`;
+  regenerate generated files with `go run ./cmd/dict-gen synonyms`.
+- **Unified dictionary generator (owner request)**: the bash
+  `scripts/dict-update.sh` (stopwords) and the Go `cmd/synonyms-gen`
+  (synonyms) were merged into a single Go tool `cmd/dict-gen` with
+  subcommands `stopwords`, `synonyms`, `all`. `make dict-update` now runs
+  `go run ./cmd/dict-gen all`. Both use the same SHA256-pinned download
+  helper, the same error handling, and the same code style. The stopwords
+  protect-list semantics were preserved exactly (protect list wins over
+  the whole merged result, matching the original `comm -23` behavior).
+  Running the tool for the first time expanded the stopword lists
+  significantly (EN ~128→1202 words, DE ~807→596 words) because the old
+  bash script had never actually been run — the committed files only
+  contained the hand-curated base. `please` and `today` were added to
+  `dict/protect.txt` as real content words that stopwords-iso wrongly
+  classes as stopwords. Documentation in `docs/matching.md` and
+  `docs/library-decision.md` was restructured to describe both dictionary
+  types in a single unified section.
+- **Protect-list minimization (owner request)**: `dict/protect.txt` was
+  reduced from 122 words to 19. Analysis showed that all 122 words appear
+  in stopwords-iso, but most are function words, abbreviations, or
+  conversational markers that carry no interest signal and should be
+  filtered. Six words (go, make, use, used, using, work) were already
+  filtered by verbs.txt and never needed protection. The remaining 19
+  are genuine interest terms that stopwords-iso wrongly classes as
+  stopwords: ai, big, cs, free, group, home, html, member, mensch, name,
+  new, old, open, self, shell, site, test, web, world. The tokenization
+  tests were updated to use interest-term words (linux, rust) instead of
+  function words (please, today) as "should be kept" examples.
 
 ## 8. Status
 

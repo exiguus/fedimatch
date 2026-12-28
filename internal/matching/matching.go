@@ -232,13 +232,13 @@ func (s *Scorer) scoreUser(user *model.User, ownerCtx ownerContext) Result {
 		{
 			Category: model.CategoryWords,
 			Section:  model.SectionProfile,
-			Cosine:   textvec.Cosine(ownerCtx.vectors.wordsProfile, textvec.VectorOf(user.Keywords)),
+			Cosine:   s.builder.Cosine(ownerCtx.vectors.wordsProfile, textvec.VectorOf(user.Keywords)),
 			Weight:   weightWordsProfile,
 		},
 		{
 			Category: model.CategoryWords,
 			Section:  model.SectionContent,
-			Cosine:   textvec.Cosine(ownerCtx.vectors.wordsContent, textvec.VectorOf(user.ContentKeywords)),
+			Cosine:   s.builder.Cosine(ownerCtx.vectors.wordsContent, textvec.VectorOf(user.ContentKeywords)),
 			Weight:   weightWordsContent,
 		},
 		{

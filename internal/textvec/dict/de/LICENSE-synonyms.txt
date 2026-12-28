@@ -1,0 +1,29 @@
+GNU LESSER GENERAL PUBLIC LICENSE NOTICE
+=========================================
+
+The German synonym data in this directory (synonyms.txt) is derived from
+OpenThesaurus (https://www.openthesaurus.de), a free German thesaurus
+containing more than 100,000 words.
+
+The OpenThesaurus data is dual-licensed under CC BY-SA 4.0 or GNU LGPL.
+This project uses the GNU Lesser General Public License (LGPL) version 3
+option, as permitted by the upstream license choice.
+
+LGPL 3.0 summary (informative only, not a substitute for the license):
+- The data may be used, processed, modified and redistributed freely.
+- Redistributed versions of the data must remain under the LGPL and must
+  clearly credit openthesaurus.de (with link) as the source.
+- The full license text is available at:
+  https://www.gnu.org/licenses/lgpl-3.0.txt
+
+Source of the CSV data used for generation:
+  https://github.com/oanstein/openthesaurus.csv
+  (prepared dataset of OpenThesaurus, also under LGPL)
+
+Generation tool: cmd/dict-gen (downloads from pinned URL with SHA256
+checksum verification, filters to single-word alphabetic terms, and emits
+the "word: syn1, syn2" format used by internal/textvec).
+
+The fedimatch source code itself remains under the MIT License (see the
+repository root LICENSE file). The LGPL applies only to the derived
+German synonym data file, which is a separate work.
