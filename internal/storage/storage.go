@@ -289,6 +289,12 @@ func (s *Store) ReadMarkdown(path string, target any) (string, error) {
 // stays in place and is detected again on the next read, while the
 // CorruptError still keeps the current run going.
 func (s *Store) quarantine(path string, parseErr error) error {
+	// SplitMarkdown reports in-memory documents with the placeholder
+	// <memory> path; for a file on disk the real path is the useful one.
+	var ferr *FormatError
+	if errors.As(parseErr, &ferr) {
+		ferr.Path = path
+	}
 	rel, relerr := filepath.Rel(s.root, path)
 	if relerr == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		dest := filepath.Join(s.root, corruptDirName, rel)

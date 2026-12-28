@@ -57,6 +57,7 @@ func Run(cfg config.Config, logger *slog.Logger) error {
 
 	quit := make(chan os.Signal, 1)
 	signal.Notify(quit, os.Interrupt, syscall.SIGTERM)
+	defer signal.Stop(quit)
 
 	select {
 	case <-quit:

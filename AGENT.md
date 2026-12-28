@@ -251,7 +251,10 @@ Enforced by `.golangci.yml` (very strict — run `make lint` before finishing):
   `export_test.go` for test-only exports.
 - No magic numbers (`mnd`) — use named constants.
 - Comments end with a period (`godot`); lines ≤ 120 chars (`golines`).
-- Tests live in separate `xxx_test` packages (`testpackage`). The parsers
+- Tests live in separate `xxx_test` packages (`testpackage`); tests for
+  `package main` commands (`cmd/dict-gen`) stay in-package because a main
+  package cannot be imported. `cmd/fedimatch` deliberately has none: it is
+  a three-line wrapper around the tested `internal/cli.Main`. The parsers
   have fuzz targets (`FuzzParseRobots`, `FuzzExtractTags`, `FuzzProfileNote`,
   `FuzzStatusContent` in `internal/crawler`, `FuzzSplitMarkdown` in
   `internal/storage`); their seed corpora run with every `go test`, and

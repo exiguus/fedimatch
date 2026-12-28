@@ -43,7 +43,7 @@ func (m *Manager) Allow(remote string) bool {
 	return limiter.Allow()
 }
 
-// Cleanup removes limiters that have no tokens (not perfect but keeps map small over time).
+// Cleanup removes idle limiters that have refilled to a full burst (not perfect but keeps map small over time).
 func (m *Manager) Cleanup(interval time.Duration, stop <-chan struct{}) {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
