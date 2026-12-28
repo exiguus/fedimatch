@@ -43,7 +43,7 @@ jobs:
         with:
           # Pinned to the version used for local development (make lint).
           version: v2.12.2
-          args: run ./...
+          args: ./...
 
       - name: Install gitleaks
         # Pinned to the version used for local development (make secrets-scan).
