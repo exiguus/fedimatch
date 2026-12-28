@@ -37,6 +37,7 @@ const (
 	maxListKeywords = 5
 	maxListTags     = 5
 	maxProfileTags  = 10
+	listPageSize    = 500
 	generatedLayout = "2006-01-02 15:04 MST"
 	dateLayout      = "2006-01-02"
 
@@ -215,8 +216,11 @@ func (g *Generator) writeStyle() error {
 	return nil
 }
 
-// writeAvatars copies the downloaded user avatar images into the site so
-// the profile pages can reference them locally.
+// writeAvatars converts the downloaded user avatar images to WebP and copies
+// them into the site so the profile pages can reference them locally. Images
+// larger than maxAvatarDimension are downscaled preserving aspect ratio.
+// Source files in the data directory are never modified. Undecodable files
+// are copied unchanged with their original name.
 func (g *Generator) writeAvatars() error {
 	source := g.store.AvatarsDir()
 	entries, err := os.ReadDir(source)
@@ -242,9 +246,11 @@ func (g *Generator) writeAvatars() error {
 		if rerr != nil {
 			return fmt.Errorf("read avatar %s: %w", name, rerr)
 		}
+		processed := processAvatar(data)
+		outName := avatarWebPName(name)
 		//nolint:gosec // ReadDir names are base names; the guard above skips anything else.
-		if werr := os.WriteFile(filepath.Join(target, name), data, filePerm); werr != nil {
-			return fmt.Errorf("write avatar %s: %w", name, werr)
+		if werr := os.WriteFile(filepath.Join(target, outName), processed, filePerm); werr != nil {
+			return fmt.Errorf("write avatar %s: %w", outName, werr)
 		}
 	}
 	return nil
@@ -279,23 +285,32 @@ func (g *Generator) writeIndex(tmpl *template.Template, data *siteData) error {
 	return nil
 }
 
-// writeUsers writes the user list page and one page per user.
+// writeUsers writes the paginated user list pages and one page per user.
 func (g *Generator) writeUsers(tmpl *template.Template, data *siteData) error {
-	listPage := userListPage{
-		pageBase: pageBase{
-			Title:     "Users",
-			Root:      rootPrefixUp,
-			Generated: data.generated,
-			Generator: version.Generator,
-			OGTitle:   "",
-			OGImage:   "",
-			OGURL:     "",
-		},
-		Users:        buildUserRows(data.users, data.scores, g.highlightMinScore),
-		CrawledCount: countCrawledUsers(data.users),
-	}
-	if err := g.writePage(tmpl, "userlist", usersDirName+"/"+indexFileName, listPage); err != nil {
-		return fmt.Errorf("write user list page: %w", err)
+	rows := buildUserRows(data.users, data.scores, g.highlightMinScore)
+	crawledCount := countCrawledUsers(data.users)
+	totalPages := max(1, (len(rows)+listPageSize-1)/listPageSize)
+
+	for page := 1; page <= totalPages; page++ {
+		pageRows, pageNav := paginateRows(rows, page)
+		listPage := userListPage{
+			pageBase: pageBase{
+				Title:     "Users",
+				Root:      rootPrefixUp,
+				Generated: data.generated,
+				Generator: version.Generator,
+				OGTitle:   "",
+				OGImage:   "",
+				OGURL:     "",
+			},
+			Users:        pageRows,
+			CrawledCount: crawledCount,
+			Pagination:   pageNav,
+		}
+		relPath := pageFileName(usersDirName, page)
+		if err := g.writePage(tmpl, "userlist", relPath, listPage); err != nil {
+			return fmt.Errorf("write user list page %d: %w", page, err)
+		}
 	}
 	for _, user := range data.users {
 		if err := g.writeUserPage(tmpl, data, user); err != nil {
@@ -309,9 +324,11 @@ func (g *Generator) writeUsers(tmpl *template.Template, data *siteData) error {
 func (g *Generator) writeUserPage(tmpl *template.Template, data *siteData, user *model.User) error {
 	score, found := data.scores[user.Acct]
 	relPath := usersDirName + "/" + storage.SanitizeName(user.Acct) + ".html"
+	avatarWebP := ""
 	avatarPath := ""
 	if user.Avatar != "" {
-		avatarPath = avatarsDirName + "/" + user.Avatar
+		avatarWebP = avatarWebPName(user.Avatar)
+		avatarPath = avatarsDirName + "/" + avatarWebP
 	}
 	page := userPage{
 		pageBase: pageBase{
@@ -325,6 +342,7 @@ func (g *Generator) writeUserPage(tmpl *template.Template, data *siteData, user 
 		},
 		Name:         displayName(user),
 		User:         user,
+		AvatarWebP:   avatarWebP,
 		InstanceFile: storage.SanitizeName(user.Instance),
 		Bio:          renderMarkdown(user.Bio),
 		Score:        score,
@@ -351,23 +369,33 @@ func (g *Generator) absoluteURL(path string) string {
 	return g.baseURL + "/" + path
 }
 
-// writeInstances writes the instance list page and one page per instance.
+// writeInstances writes the paginated instance list pages and one page per
+// instance.
 func (g *Generator) writeInstances(tmpl *template.Template, data *siteData) error {
-	listPage := instanceListPage{
-		pageBase: pageBase{
-			Title:     "Instances",
-			Root:      rootPrefixUp,
-			Generated: data.generated,
-			Generator: version.Generator,
-			OGTitle:   "",
-			OGImage:   "",
-			OGURL:     "",
-		},
-		Instances:    buildInstanceRows(data.instances),
-		CrawledCount: countCrawledInstances(data.instances),
-	}
-	if err := g.writePage(tmpl, "instancelist", instancesDirName+"/"+indexFileName, listPage); err != nil {
-		return fmt.Errorf("write instance list page: %w", err)
+	rows := buildInstanceRows(data.instances)
+	crawledCount := countCrawledInstances(data.instances)
+	totalPages := max(1, (len(rows)+listPageSize-1)/listPageSize)
+
+	for page := 1; page <= totalPages; page++ {
+		pageRows, pageNav := paginateRows(rows, page)
+		listPage := instanceListPage{
+			pageBase: pageBase{
+				Title:     "Instances",
+				Root:      rootPrefixUp,
+				Generated: data.generated,
+				Generator: version.Generator,
+				OGTitle:   "",
+				OGImage:   "",
+				OGURL:     "",
+			},
+			Instances:    pageRows,
+			CrawledCount: crawledCount,
+			Pagination:   pageNav,
+		}
+		relPath := pageFileName(instancesDirName, page)
+		if err := g.writePage(tmpl, "instancelist", relPath, listPage); err != nil {
+			return fmt.Errorf("write instance list page %d: %w", page, err)
+		}
 	}
 	for _, instance := range data.instances {
 		if err := g.writeInstancePage(tmpl, data, instance); err != nil {

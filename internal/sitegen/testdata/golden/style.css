@@ -53,3 +53,12 @@ ul.taglist li { margin: 0.15rem 0; }
 /* Charts render at natural size and scroll instead of being downscaled. */
 .mermaid { overflow-x: auto; }
 .mermaid svg { max-width: none !important; }
+/* Pagination navigation on list pages. */
+nav.pagination {
+  display: flex;
+  gap: 1rem;
+  align-items: center;
+  margin: 0.8rem 0;
+  font-size: 0.9rem;
+}
+nav.pagination span { color: #666; }

@@ -3,6 +3,7 @@ package sitegen
 import (
 	"html/template"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -142,10 +143,23 @@ type indexPage struct {
 }
 
 // userListPage is the data of the users index page.
+// pagination carries the navigation state of a paginated list page.
+type pagination struct {
+	Page       int    // Current page number, 1-based.
+	TotalPages int    // Total number of pages.
+	TotalItems int    // Total items across all pages.
+	PageStart  int    // 1-based index of the first item on this page.
+	PageEnd    int    // 1-based index of the last item on this page.
+	PrevFile   string // Relative path of the previous page, empty on page 1.
+	NextFile   string // Relative path of the next page, empty on the last page.
+}
+
+// userListPage is the data of the users index page.
 type userListPage struct {
 	pageBase
 	Users        []userRow
 	CrawledCount int
+	Pagination   pagination
 }
 
 // userPage is the data of a single user profile page.
@@ -153,6 +167,7 @@ type userPage struct {
 	pageBase
 	Name         string
 	User         *model.User
+	AvatarWebP   string // WebP avatar file name, empty when no avatar.
 	InstanceFile string
 	Bio          template.HTML
 	Score        float64
@@ -169,6 +184,7 @@ type instanceListPage struct {
 	pageBase
 	Instances    []instanceRow
 	CrawledCount int
+	Pagination   pagination
 }
 
 // instancePage is the data of a single instance page.
@@ -468,4 +484,52 @@ func tagLinks(hashtags []string, instance string, limit int) []tagLink {
 		links = append(links, tagLink{Name: tag, URL: model.TagURL(instance, tag)})
 	}
 	return links
+}
+
+// paginateRows splits rows into pages of listPageSize entries and returns
+// the rows for the given 1-based page number together with the pagination
+// navigation state. PrevFile and NextFile are plain file names relative to
+// the list directory (e.g. "page-2.html"), since navigation links are
+// resolved relative to the current page.
+func paginateRows[T any](rows []T, page int) ([]T, pagination) {
+	totalItems := len(rows)
+	totalPages := max(1, (totalItems+listPageSize-1)/listPageSize)
+	page = min(max(1, page), totalPages)
+
+	start := (page - 1) * listPageSize
+	end := min(start+listPageSize, totalItems)
+
+	nav := pagination{
+		Page:       page,
+		TotalPages: totalPages,
+		TotalItems: totalItems,
+		PageStart:  start + 1,
+		PageEnd:    end,
+		PrevFile:   "",
+		NextFile:   "",
+	}
+	if page > 1 {
+		nav.PrevFile = pageLinkName(page - 1)
+	}
+	if page < totalPages {
+		nav.NextFile = pageLinkName(page + 1)
+	}
+	return rows[start:end], nav
+}
+
+// pageLinkName returns the plain file name of a paginated list page for
+// use in navigation links, relative to the list directory.
+// Page 1 is index.html, later pages are page-N.html.
+func pageLinkName(page int) string {
+	if page <= 1 {
+		return indexFileName
+	}
+	return "page-" + strconv.Itoa(page) + ".html"
+}
+
+// pageFileName returns the site-relative path of a paginated list page
+// for writing the file. Page 1 is <dir>/index.html, later pages are
+// <dir>/page-N.html.
+func pageFileName(dirName string, page int) string {
+	return dirName + "/" + pageLinkName(page)
 }

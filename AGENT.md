@@ -88,18 +88,25 @@ All core packages are implemented, tested and lint-clean:
   the local profile page only (web page preview enabled; the preview image
   comes from the user page's OpenGraph tags), records history in `matches/`.
 - **`internal/sitegen`**: static website generator (html/template + goldmark
-  safe-mode markdown) into `<data>/site/`: overview, user list (crawled/total
-  counts, keywords + linked hashtags columns, top-match highlighting) + per-user pages (avatar
-  image, the four interest groups — interests (profile), interests (toots),
-  profile hashtags, hashtags (toots) — dates table at the bottom), instance
-  list (crawled/total counts) + per-instance pages (dates table), maps page (links only) plus one
+  safe-mode markdown) into `<data>/site/`: overview, paginated user list
+  (500 per page, crawled/total counts, keywords + linked hashtags columns,
+  top-match highlighting, prev/next navigation) + per-user pages (avatar
+  image with `loading="lazy"`, the four interest groups — interests (profile),
+  interests (toots), profile hashtags, hashtags (toots) — dates table at the
+  bottom), paginated instance list (500 per page, crawled/total counts) +
+  per-instance pages (dates table), maps page (links only) plus one
   sub-page `maps/<domain>.html` / `maps/<acct>.html` per sub-map of both
   families, named after the instance or user, with prev/next navigation
   within each family (markdown file links rewritten to the HTML pages,
   charts render with mermaid via CDN at natural size with scroll containers,
   degrades to text), matches page (top candidates plus per-candidate
   component detail tables: category, section, cosine, weight, contribution),
-  shared CSS. The top-matches table (landing page and matches page, shared
+  shared CSS. Avatars are converted to lossy WebP (quality 80) and
+  downscaled to max 256px when copied into the site (preserving aspect
+  ratio; animated GIFs reduced to first frame; undecodable files copied
+  as-is). Source avatars in the data directory are never modified.
+  Verified: 45MB → 4.7MB (90% reduction). Sitegen tolerates a missing
+  `me.md` (fresh install) by generating the site without match scores. The top-matches table (landing page and matches page, shared
   `scoretable` template) carries a Date column with each candidate's
   first-matched date: the scorer stamps every newly eligible candidate
   with `first_matched` in its user profile frontmatter (once, never
@@ -133,9 +140,13 @@ All core packages are implemented, tested and lint-clean:
   `Builder.Cosine` / `CosineWithSynonyms`; hashtags keep exact-only matching.
 - **Tooling**: Makefile, multi-stage Dockerfile (`CMD ["serve"]`,
   `FEDIMATCH_DATA_DIR=/data`, non-root UID 1000), docker-compose (env_file +
-  `./data:/data` mount + `FEDIMATCH_DATA_DIR=/data` override), host cron
+  `./data:/data` mount + `FEDIMATCH_DATA_DIR=/data` override, explicit
+  project name `fedimatch`), host cron
   scripts in `scripts/` + `scripts/crontab.example`, strict golangci-lint,
-  gitleaks, GitHub workflows.
+  gitleaks, GitHub workflows. Dependencies: `golang.org/x/net/html`
+  (microformats parsing), `golang.org/x/image` (image scaling in
+  sitegen), `github.com/deepteams/webp` (lossy WebP encoding in
+  sitegen), `goldmark` (safe-mode markdown), `yaml.v3` (frontmatter).
 
 ## Project structure
 
@@ -155,7 +166,7 @@ All core packages are implemented, tested and lint-clean:
 | `internal/notify/` | Daily Telegram match sender. |
 | `internal/profile/` | Owner profile builder. |
 | `internal/ratelimit/` | Per-client rate limiter (web service). |
-| `internal/sitegen/` | Static website generator. |
+| `internal/sitegen/` | Static website generator (paginated lists, avatar WebP conversion via `avatar.go`). |
 | `internal/storage/` | Markdown + YAML frontmatter persistence. |
 | `internal/textvec/` | Token vectors, cosine similarity (with synonym-aware variant), HTML stripping, dictionary loader (`dict/` word lists + synonym groups). |
 | `internal/version/` | Application identity constants (module path, name, version) shared by the crawler User-Agent default (internal/config) and the site's meta generator tag (internal/sitegen). Bump `Version` on release; keep `Module` in sync with go.mod. |
@@ -186,6 +197,11 @@ status.md                 outcome of the last executed command
 matches/latest.md         latest scored candidates
 matches/<date>_<acct>.md  sent-match history
 site/                     generated static website
+site/users/index.html     user list page 1 (paginated, 500 per page)
+site/users/page-N.html    user list pages 2+ (prev/next navigation)
+site/instances/index.html instance list page 1 (paginated, 500 per page)
+site/instances/page-N.html instance list pages 2+ (prev/next navigation)
+site/avatars/<acct>.webp  avatars converted to lossy WebP, max 256px
 ```
 
 ## Commands
@@ -245,6 +261,8 @@ Enforced by `.golangci.yml` (very strict — run `make lint` before finishing):
   `internal/sitegen/testdata/golden/`; after an intentional template, CSS,
   fixture or version change regenerate with
   `GOLDEN_UPDATE=1 go test ./internal/sitegen/ -run TestGoldenSite`.
+  The update mode also removes stale golden files that no longer have a
+  generated counterpart.
 - Small, simple functions (`funlen` 100/50, `cyclop`, `gocognit` ≤ 20,
   `nestif`).
 - Wrap errors with `%w` (`errorlint`, `wrapcheck`); HTTP requests always

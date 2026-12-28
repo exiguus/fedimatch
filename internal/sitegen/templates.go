@@ -90,8 +90,14 @@ const pageTemplates = `
 {{ else }}<p>No scored candidates yet.</p>{{ end }}{{ end }}
 {{ define "userlist" }}{{ template "head" . }}
 <h1>Users</h1>
-<p>{{ .CrawledCount }} of {{ len .Users }} profiles fully crawled (rest are stubs),
-sorted by account.</p>
+<p>{{ .CrawledCount }} of {{ .Pagination.TotalItems }} profiles fully crawled (rest are stubs),
+sorted by account.{{ if gt .Pagination.TotalPages 1 }} Page {{ .Pagination.Page }} of {{ .Pagination.TotalPages }}
+(showing {{ .Pagination.PageStart }}–{{ .Pagination.PageEnd }}).{{ end }}</p>
+{{ if gt .Pagination.TotalPages 1 }}<nav class="pagination">
+{{ if .Pagination.PrevFile }}<a href="{{ .Pagination.PrevFile }}">&larr; Previous</a>{{ end }}
+<span>Page {{ .Pagination.Page }} of {{ .Pagination.TotalPages }}</span>
+{{ if .Pagination.NextFile }}<a href="{{ .Pagination.NextFile }}">Next &rarr;</a>{{ end }}
+</nav>{{ end }}
 <table>
 <tr><th>User</th><th>Instance</th><th>Score</th><th>Keywords</th><th>Hashtags</th><th>Flags</th></tr>
 {{ range .Users }}
@@ -105,10 +111,15 @@ sorted by account.</p>
 </tr>
 {{ end }}
 </table>
+{{ if gt .Pagination.TotalPages 1 }}<nav class="pagination">
+{{ if .Pagination.PrevFile }}<a href="{{ .Pagination.PrevFile }}">&larr; Previous</a>{{ end }}
+<span>Page {{ .Pagination.Page }} of {{ .Pagination.TotalPages }}</span>
+{{ if .Pagination.NextFile }}<a href="{{ .Pagination.NextFile }}">Next &rarr;</a>{{ end }}
+</nav>{{ end }}
 {{ template "foot" . }}{{ end }}
 {{ define "user" }}{{ template "head" . }}
 <h1>{{ .Name }}</h1>
-{{ if .User.Avatar }}<img class="avatar" src="{{ .Root }}avatars/{{ .User.Avatar }}" alt="">{{ end }}
+{{ if .AvatarWebP }}<img class="avatar" src="{{ .Root }}avatars/{{ .AvatarWebP }}" alt="" loading="lazy">{{ end }}
 <p><a href="{{ .User.URL }}">{{ .User.Acct }}</a> · home instance:
 <a href="../instances/{{ .InstanceFile }}.html">{{ .User.Instance }}</a></p>
 {{ if .HasScore }}<p{{ if .Highlight }} class="topmatch"{{ end }}>Match score:
@@ -152,8 +163,14 @@ sorted by account.</p>
 {{ end }}{{ end }}
 {{ define "instancelist" }}{{ template "head" . }}
 <h1>Instances</h1>
-<p>{{ .CrawledCount }} of {{ len .Instances }} instances crawled (rest only discovered),
-sorted by domain.</p>
+<p>{{ .CrawledCount }} of {{ .Pagination.TotalItems }} instances crawled (rest only discovered),
+sorted by domain.{{ if gt .Pagination.TotalPages 1 }} Page {{ .Pagination.Page }} of {{ .Pagination.TotalPages }}
+(showing {{ .Pagination.PageStart }}–{{ .Pagination.PageEnd }}).{{ end }}</p>
+{{ if gt .Pagination.TotalPages 1 }}<nav class="pagination">
+{{ if .Pagination.PrevFile }}<a href="{{ .Pagination.PrevFile }}">&larr; Previous</a>{{ end }}
+<span>Page {{ .Pagination.Page }} of {{ .Pagination.TotalPages }}</span>
+{{ if .Pagination.NextFile }}<a href="{{ .Pagination.NextFile }}">Next &rarr;</a>{{ end }}
+</nav>{{ end }}
 <table>
 <tr><th>Instance</th><th>Software</th><th>Users found</th><th>Profiles</th><th>Status</th><th>Links</th></tr>
 {{ range .Instances }}
@@ -168,6 +185,11 @@ sorted by domain.</p>
 </tr>
 {{ end }}
 </table>
+{{ if gt .Pagination.TotalPages 1 }}<nav class="pagination">
+{{ if .Pagination.PrevFile }}<a href="{{ .Pagination.PrevFile }}">&larr; Previous</a>{{ end }}
+<span>Page {{ .Pagination.Page }} of {{ .Pagination.TotalPages }}</span>
+{{ if .Pagination.NextFile }}<a href="{{ .Pagination.NextFile }}">Next &rarr;</a>{{ end }}
+</nav>{{ end }}
 {{ template "foot" . }}{{ end }}
 {{ define "instance" }}{{ template "head" . }}
 <h1>{{ .Instance.Domain }}</h1>
@@ -334,6 +356,15 @@ ul.taglist li { margin: 0.15rem 0; }
 /* Charts render at natural size and scroll instead of being downscaled. */
 .mermaid { overflow-x: auto; }
 .mermaid svg { max-width: none !important; }
+/* Pagination navigation on list pages. */
+nav.pagination {
+  display: flex;
+  gap: 1rem;
+  align-items: center;
+  margin: 0.8rem 0;
+  font-size: 0.9rem;
+}
+nav.pagination span { color: #666; }
 `
 
 // parseTemplates parses the shared page template set.

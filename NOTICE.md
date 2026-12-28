@@ -1,7 +1,24 @@
 # NOTICE — data sources and attributions
 
 fedimatch code is MIT-licensed (see LICENSE). This file attributes the
-external data sources used by the project.
+external data sources and libraries used by the project.
+
+## Libraries
+
+- **[deepteams/webp](https://github.com/deepteams/webp)** (MIT): pure Go
+  lossy/lossless WebP encoder used in `internal/sitegen/avatar.go` to
+  convert avatar images to WebP format. Zero CGo dependencies.
+- **[golang.org/x/image](https://pkg.go.dev/golang.org/x/image)** (BSD-3-Clause):
+  image scaling (`draw.CatmullRom`) used in `internal/sitegen/avatar.go`
+  for avatar downscaling.
+- **[golang.org/x/net](https://pkg.go.dev/golang.org/x/net)** (BSD-3-Clause):
+  HTML parsing (`html`) used in `internal/crawler/microformats.go` for
+  microformats-aware hashtag and content extraction.
+- **[yuin/goldmark](https://github.com/yuin/goldmark)** (MIT): safe-mode
+  Markdown rendering used in `internal/sitegen` for bio and description
+  fields.
+- **[gopkg.in/yaml.v3](https://github.com/go-yaml/yaml)** (MIT/Apache-2.0):
+  YAML frontmatter parsing used in `internal/storage`.
 
 ## Word lists (internal/textvec/dict/)
 

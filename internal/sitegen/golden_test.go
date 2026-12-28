@@ -106,10 +106,13 @@ func walkSite(t *testing.T, root string, visit func(rel string, data []byte)) {
 	}
 }
 
-// writeGoldens regenerates all golden files from the generated site.
+// writeGoldens regenerates all golden files from the generated site and
+// removes stale golden files that no longer have a generated counterpart.
 func writeGoldens(t *testing.T, store *storage.Store) {
 	t.Helper()
+	generated := make(map[string]bool)
 	walkSite(t, store.SiteDir(), func(rel string, data []byte) {
+		generated[rel] = true
 		path := filepath.Join(goldenRoot, rel)
 		if merr := os.MkdirAll(filepath.Dir(path), testDirPerm); merr != nil {
 			t.Errorf("mkdir for %s: %v", rel, merr)
@@ -117,6 +120,14 @@ func writeGoldens(t *testing.T, store *storage.Store) {
 		}
 		if werr := os.WriteFile(path, data, testFilePerm); werr != nil {
 			t.Errorf("write golden %s: %v", rel, werr)
+		}
+	})
+	// Remove stale golden files that no longer have a generated counterpart.
+	walkSite(t, goldenRoot, func(rel string, _ []byte) {
+		if !generated[rel] {
+			if rerr := os.Remove(filepath.Join(goldenRoot, rel)); rerr != nil {
+				t.Errorf("remove stale golden %s: %v", rel, rerr)
+			}
 		}
 	})
 }

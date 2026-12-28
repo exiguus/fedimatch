@@ -9,3 +9,8 @@ require (
 )
 
 require golang.org/x/net v0.65.0
+
+require (
+	github.com/deepteams/webp v1.2.9
+	golang.org/x/image v0.49.0
+)

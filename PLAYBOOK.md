@@ -597,6 +597,33 @@ change. In short:
   new, old, open, self, shell, site, test, web, world. The tokenization
   tests were updated to use interest-term words (linux, rust) instead of
   function words (please, today) as "should be kept" examples.
+- **E2E test fixes (2026-12-28)**: a full end-to-end test run surfaced six
+  issues, all fixed. (1) Grammar: site tagline "That send" → "That sends".
+  (2) Schedule collision: weekly profile moved from Sun 03:00 to Sun 04:00
+  to avoid overlapping the daily pipeline at 03:30. (3) Sitegen tolerance:
+  `sitegen` formerly hard-required `me.md` (via `ScoreAll`), making it
+  impossible to generate the site on a fresh install; `matchScores` now
+  checks `LoadMe()` first and returns empty score maps with a warning when
+  the owner profile is absent. (4) Compose project name: explicit
+  `name: fedimatch` in docker-compose.yml prevents container name
+  collisions with other projects using a directory named "source".
+  (5) Avatar optimization: `loading="lazy"` on avatar img tags, plus
+  lossy WebP conversion with downscaling in sitegen
+  (`internal/sitegen/avatar.go`) — images are decoded, downscaled to
+  max 256px preserving aspect ratio, and encoded as lossy WebP
+  (quality 80) via `github.com/deepteams/webp` (pure Go, zero CGo).
+  Animated GIFs reduced to first frame; undecodable files copied as-is.
+  An initial lossless-WebP attempt using `nativewebp` was rejected
+  after testing showed JPEG sources grew up to 3x larger (lossless
+  cannot compress JPEG artifacts efficiently). Verified with lossy
+  WebP: 45MB → 4.7MB avatar data (90% reduction), sitegen ~26s.
+  New dependencies: `golang.org/x/image` (scaling),
+  `github.com/deepteams/webp` (lossy WebP encoding). (6) List
+  pagination: user and instance list pages are now paginated at 500
+  entries per page with prev/next navigation
+  (`internal/sitegen/data.go` `paginateRows`, `pageFileName`,
+  `pageLinkName`). Verified: users/index.html 1.2MB → 147KB (9 pages),
+  instances/index.html 431KB → 69KB (7 pages).
 
 ## 8. Status
 

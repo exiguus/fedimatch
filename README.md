@@ -46,8 +46,14 @@ corrupt/                  quarantined markdown files that failed to parse
 status.md                 outcome of the last executed command
 matches/latest.md         latest scored candidates
 matches/<date>_<acct>.md  sent-match history
-site/                     generated static website
+site/                     generated static website (paginated lists,
+                          WebP avatars, served at /)
 ```
+
+The generated site paginates user and instance lists at 500 entries per
+page with prev/next navigation, and converts avatars to lossy WebP
+(max 256px) for fast loading. Source avatars in `data/avatars/` are
+never modified.
 
 Never-crawled stubs (user profiles and instance profiles) older than
 `CRAWL_STUB_TTL_DAYS` (default 30 days, `0` disables) are deleted at the

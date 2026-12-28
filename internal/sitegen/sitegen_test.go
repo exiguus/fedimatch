@@ -222,7 +222,7 @@ func TestGenerateCreatesAllPages(t *testing.T) {
 		"users/alice@example.com.html",
 		"users/bob@example.org.html",
 		"users/carol@elsewhere.example.html",
-		"avatars/alice@example.com.png",
+		"avatars/alice@example.com.webp",
 		"instances/index.html",
 		"instances/home.example.html",
 		"instances/example.com.html",
@@ -272,11 +272,11 @@ func TestGenerateUserPageContent(t *testing.T) {
 	assertContains(t, page, "0.420")
 	assertContains(t, page, "Pronouns")
 	// the downloaded avatar is shown on the profile page.
-	assertContains(t, page, `<img class="avatar" src="../avatars/alice@example.com.png" alt="">`)
+	assertContains(t, page, `<img class="avatar" src="../avatars/alice@example.com.webp" alt="" loading="lazy">`)
 	// OpenGraph tags feed link previews (e.g. Telegram) with title, avatar
 	// and the canonical page URL, all absolute via the configured base URL.
 	assertContains(t, page, `<meta property="og:title" content="Alice">`)
-	ogImage := `<meta property="og:image" content="` + testBaseURL + `/avatars/alice@example.com.png">`
+	ogImage := `<meta property="og:image" content="` + testBaseURL + `/avatars/alice@example.com.webp">`
 	assertContains(t, page, ogImage)
 	ogURL := `<meta property="og:url" content="` + testBaseURL + `/users/alice@example.com.html">`
 	assertContains(t, page, ogURL)
