@@ -24,6 +24,9 @@ const pageTemplates = `
 {{ end }}{{ if .OGImage }}<meta property="og:image" content="{{ .OGImage }}">
 {{ end }}{{ if .OGURL }}<meta property="og:url" content="{{ .OGURL }}">
 {{ end }}<link rel="stylesheet" href="{{ .Root }}style.css">
+<link rel="icon" href="{{ .Root }}favicon.ico" sizes="any">
+<link rel="icon" type="image/png" href="{{ .Root }}favicon.png">
+<link rel="apple-touch-icon" href="{{ .Root }}apple-touch-icon.png">
 </head>
 <body>
 <header>
@@ -234,8 +237,8 @@ sorted by domain.{{ if gt .Pagination.TotalPages 1 }} Page {{ .Pagination.Page }
 {{ define "maps" }}{{ template "head" . }}
 <h1>Fediverse maps</h1>
 <p>Generated from the markdown files in the data directory. The graphs live
-on the sub-pages and render with mermaid when the CDN script can be
-loaded; otherwise the source is shown as text.</p>
+on the sub-pages and render with the bundled mermaid script, served from
+this site itself; without JavaScript the source is shown as text.</p>
 <h2>Instances</h2>
 {{ .InstanceMap }}
 <h2>Users</h2>
@@ -248,8 +251,8 @@ loaded; otherwise the source is shown as text.</p>
 {{ .HTML }}
 {{ template "mermaidscript" . }}
 {{ template "foot" . }}{{ end }}
-{{ define "mermaidscript" }}<script type="module">
-import mermaid from 'https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs';
+{{ define "mermaidscript" }}<script src="{{ .Root }}vendor/mermaid.min.js"></script>
+<script>
 mermaid.initialize({ startOnLoad: false, securityLevel: 'strict',
   flowchart: { useMaxWidth: false } });
 document.querySelectorAll('pre > code.language-mermaid').forEach((code) => {
@@ -299,6 +302,10 @@ mermaid.run({ querySelector: '.mermaid' });
 </table>
 {{ end }}{{ end }}{{ end }}
 `
+
+// robotsTXT forbids all crawlers, matching the noindex meta tags on every
+// page. The site is a private resource, not meant to be indexed.
+const robotsTXT = "User-agent: *\nDisallow: /\n"
 
 // styleCSS is the stylesheet shared by all generated pages.
 const styleCSS = `:root {

@@ -19,6 +19,13 @@ external data sources and libraries used by the project.
   fields.
 - **[gopkg.in/yaml.v3](https://github.com/go-yaml/yaml)** (MIT/Apache-2.0):
   YAML frontmatter parsing used in `internal/storage`.
+- **[mermaid](https://github.com/mermaid-js/mermaid)** (MIT, copyright
+  Knut Sveidqvist): diagram rendering for the fediverse map charts. The
+  single-file UMD build (`mermaid.min.js`, v11.17.2) is vendored in
+  `internal/sitegen/vendor/` (license text: `LICENSE-mermaid.txt`, also
+  copied into `site/vendor/`), embedded via `go:embed` (`vendor.go`) and
+  served same-origin instead of from a CDN. Updated deliberately via
+  `make vendor-mermaid` (pinned version + SHA256 in the Makefile).
 
 ## Word lists (internal/textvec/dict/)
 

@@ -679,7 +679,7 @@ func (c *Client) rememberRobots(ctx context.Context, host string, rules robotsRu
 }
 
 // robotToken extracts the product token from a User-Agent string
-// ("fedimatch/0.1 (...)" -> "fedimatch").
+// ("fedimatch/0.2 (...)" -> "fedimatch").
 func robotToken(userAgent string) string {
 	token := strings.SplitN(userAgent, "/", uaSplitParts)[0]
 	return strings.ToLower(strings.TrimSpace(token))

@@ -11,6 +11,7 @@ import (
 	"github.com/exiguus/fedimatch/internal/model"
 	"github.com/exiguus/fedimatch/internal/sitegen"
 	"github.com/exiguus/fedimatch/internal/storage"
+	"github.com/exiguus/fedimatch/internal/version"
 )
 
 const (
@@ -445,7 +446,9 @@ func TestGenerateHeadMeta(t *testing.T) {
 	for _, page := range []string{"index.html", "maps.html"} {
 		content := readSiteFile(t, store, page)
 		assertContains(t, content, `<meta name="robots" content="noindex, nofollow, noarchive">`)
-		assertContains(t, content, `<meta name="generator" content="fedimatch/0.1">`)
+		// Derived from internal/version so a version bump only requires
+		// regenerating the goldens, not editing this test.
+		assertContains(t, content, `<meta name="generator" content="`+version.Generator+`">`)
 		assertContains(t, content, `<meta name="date" content="2026-02-05 12:00 UTC">`)
 	}
 }

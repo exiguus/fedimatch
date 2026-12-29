@@ -49,7 +49,7 @@ func testCrawlConfig() config.CrawlConfig {
 		SkipBots:                true,
 		FetchConnections:        true,
 		Timeout:                 testTimeout,
-		UserAgent:               "fedimatch/0.1 (test)",
+		UserAgent:               "fedimatch/0.2 (test)",
 		OwnDomain:               "",
 		IgnoreRobotsOwnInstance: false,
 		InstanceBlacklist:       nil,

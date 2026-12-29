@@ -98,10 +98,13 @@ All core packages are implemented, tested and lint-clean:
   sub-page `maps/<domain>.html` / `maps/<acct>.html` per sub-map of both
   families, named after the instance or user, with prev/next navigation
   within each family (markdown file links rewritten to the HTML pages,
-  charts render with mermaid via CDN at natural size with scroll containers,
-  degrades to text), matches page (top candidates plus per-candidate
+  charts render with the vendored mermaid bundle (self-hosted from
+  `site/vendor/`, no CDN) at natural size with scroll containers,
+  degrading to text without JavaScript), matches page (top candidates plus per-candidate
   component detail tables: category, section, cosine, weight, contribution),
-  shared CSS. Avatars are converted to lossy WebP (quality 80) and
+  shared CSS, a robots.txt forbidding all crawlers, and generated icons
+  (favicon.ico, favicon.png, apple-touch-icon.png, drawn deterministically
+  in `icon.go`). Avatars are converted to lossy WebP (quality 80) and
   downscaled to max 256px when copied into the site (preserving aspect
   ratio; animated GIFs reduced to first frame; undecodable files copied
   as-is). Source avatars in the data directory are never modified.
@@ -166,10 +169,10 @@ All core packages are implemented, tested and lint-clean:
 | `internal/notify/` | Daily Telegram match sender. |
 | `internal/profile/` | Owner profile builder. |
 | `internal/ratelimit/` | Per-client rate limiter (web service). |
-| `internal/sitegen/` | Static website generator (paginated lists, avatar WebP conversion via `avatar.go`). |
+| `internal/sitegen/` | Static website generator (paginated lists, avatar WebP conversion via `avatar.go`, vendored mermaid browser bundle via `vendor.go` + `vendor/`, generated icons via `icon.go`). |
 | `internal/storage/` | Markdown + YAML frontmatter persistence. |
 | `internal/textvec/` | Token vectors, cosine similarity (with synonym-aware variant), HTML stripping, dictionary loader (`dict/` word lists + synonym groups). |
-| `internal/version/` | Application identity constants (module path, name, version) shared by the crawler User-Agent default (internal/config) and the site's meta generator tag (internal/sitegen). Bump `Version` on release; keep `Module` in sync with go.mod. |
+| `internal/version/` | Application identity constants (module path, name, version) shared by the crawler User-Agent default (internal/config) and the site's meta generator tag (internal/sitegen). Bump `Version` on release; keep `Module` in sync with go.mod. After a bump, regenerate the sitegen goldens: `GOLDEN_UPDATE=1 go test ./internal/sitegen/ -run TestGoldenSite` (the generator meta tag changes on every page). |
 | `scripts/` | Host cron job scripts (`daily-pipeline.sh`, `daily-notify.sh`, `weekly-profile.sh`, `lib.sh`) + `crontab.example`. |
 | `.env` | **Gitignored.** All sensitive configuration — never commit. |
 | `.env.example` | Committed sample of `.env` with placeholders — keep in sync. |
@@ -196,7 +199,7 @@ corrupt/                  quarantined markdown files that failed to parse
 status.md                 outcome of the last executed command
 matches/latest.md         latest scored candidates
 matches/<date>_<acct>.md  sent-match history
-site/                     generated static website
+site/                     generated static website (incl. robots.txt, icons, vendor/ mermaid)
 site/users/index.html     user list page 1 (paginated, 500 per page)
 site/users/page-N.html    user list pages 2+ (prev/next navigation)
 site/instances/index.html instance list page 1 (paginated, 500 per page)
@@ -219,6 +222,7 @@ make pipeline      # one-shot: docker compose run --rm --no-deps fedimatch run
 make notify        # one-shot: docker compose run --rm --no-deps fedimatch notify
 make profile       # one-shot: docker compose run --rm --no-deps fedimatch profile
 make dict-update   # regenerate embedded stopword + synonym lists from external sources
+make vendor-mermaid # re-download the pinned mermaid bundle (SHA256 verified)
 ```
 
 CLI subcommands (local binary or `docker compose run --rm --no-deps fedimatch <cmd>`):
@@ -265,7 +269,10 @@ Enforced by `.golangci.yml` (very strict — run `make lint` before finishing):
   fixture or version change regenerate with
   `GOLDEN_UPDATE=1 go test ./internal/sitegen/ -run TestGoldenSite`.
   The update mode also removes stale golden files that no longer have a
-  generated counterpart.
+  generated counterpart. Vendored assets under `site/vendor/` (the mermaid
+  bundle) are not duplicated into the goldens; the test verifies them
+  byte-for-byte against their source files in `internal/sitegen/vendor/`
+  instead.
 - Small, simple functions (`funlen` 100/50, `cyclop`, `gocognit` ≤ 20,
   `nestif`).
 - Wrap errors with `%w` (`errorlint`, `wrapcheck`); HTTP requests always
@@ -545,6 +552,11 @@ these invariants must hold in code:
 - `make all` passes: golangci-lint clean, tests green, gitleaks clean, build ok.
 - `docker build` works; the image entrypoint/CMD are correct
   (`docker inspect`), one-shot commands run in the container.
+- Local e2e runs against a **scratch copy** of `./data` (never production):
+  one-shot `maps`/`match`/`sitegen` in containers, then serve on a free port
+  and check health, `/robots.txt`, icons and `/vendor/mermaid.min.js`;
+  headless Chrome verifies chart rendering. Live `crawl`/`profile` and
+  `notify` need separate owner authorization. Latest run: PLAYBOOK.md.
 - No sensitive values (credentials, handles, hostnames, real IPs) in any
   committed file — they belong in `.env` only.
 - New crawling behavior respects the gentleness rules above (including the

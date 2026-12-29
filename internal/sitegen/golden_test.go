@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/exiguus/fedimatch/internal/model"
@@ -35,9 +36,10 @@ func TestGoldenSite(t *testing.T) {
 	}
 	if os.Getenv(updateGoldenEnv) == "1" {
 		writeGoldens(t, store)
-		return
+	} else {
+		compareGoldens(t, store)
 	}
-	compareGoldens(t, store)
+	verifyVendoredAssets(t, store)
 }
 
 // goldenScores returns the fixed match scores of the golden test.
@@ -113,6 +115,9 @@ func writeGoldens(t *testing.T, store *storage.Store) {
 	generated := make(map[string]bool)
 	walkSite(t, store.SiteDir(), func(rel string, data []byte) {
 		generated[rel] = true
+		if vendoredAsset(rel) {
+			return
+		}
 		path := filepath.Join(goldenRoot, rel)
 		if merr := os.MkdirAll(filepath.Dir(path), testDirPerm); merr != nil {
 			t.Errorf("mkdir for %s: %v", rel, merr)
@@ -137,6 +142,9 @@ func writeGoldens(t *testing.T, store *storage.Store) {
 func compareGoldens(t *testing.T, store *storage.Store) {
 	t.Helper()
 	walkSite(t, store.SiteDir(), func(rel string, data []byte) {
+		if vendoredAsset(rel) {
+			return
+		}
 		expected, rerr := os.ReadFile(filepath.Join(goldenRoot, rel))
 		if rerr != nil {
 			t.Errorf("missing golden %s (regenerate with %s=1)", rel, updateGoldenEnv)
@@ -151,4 +159,36 @@ func compareGoldens(t *testing.T, store *storage.Store) {
 			t.Errorf("stale golden %s without generated counterpart", rel)
 		}
 	})
+}
+
+// vendoredAsset reports whether rel is a vendored third-party asset. Those
+// are verified byte-identical against their source (see verifyVendoredAssets)
+// instead of a golden copy: the mermaid bundle is 3.5MB, and duplicating it
+// in testdata/golden would double its weight in the repository.
+func vendoredAsset(rel string) bool {
+	return strings.HasPrefix(rel, "vendor/")
+}
+
+// verifyVendoredAssets checks that every vendored asset in the generated
+// site matches its source file in the package byte-for-byte.
+func verifyVendoredAssets(t *testing.T, store *storage.Store) {
+	t.Helper()
+	seen := 0
+	walkSite(t, store.SiteDir(), func(rel string, data []byte) {
+		if !vendoredAsset(rel) {
+			return
+		}
+		seen++
+		source, rerr := os.ReadFile(rel)
+		if rerr != nil {
+			t.Errorf("read vendored source %s: %v", rel, rerr)
+			return
+		}
+		if !bytes.Equal(data, source) {
+			t.Errorf("vendored asset %s differs from its source", rel)
+		}
+	})
+	if seen == 0 {
+		t.Error("no vendored assets found in the generated site")
+	}
 }

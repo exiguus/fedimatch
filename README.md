@@ -47,12 +47,14 @@ status.md                 outcome of the last executed command
 matches/latest.md         latest scored candidates
 matches/<date>_<acct>.md  sent-match history
 site/                     generated static website (paginated lists,
-                          WebP avatars, served at /)
+                          WebP avatars, robots.txt, icons, served at /)
 ```
 
 The generated site paginates user and instance lists at 500 entries per
 page with prev/next navigation, and converts avatars to lossy WebP
-(max 256px) for fast loading. Source avatars in `data/avatars/` are
+(max 256px) for fast loading. Map charts render with the self-hosted
+mermaid bundle (no CDN), and the site includes a robots.txt forbidding all
+crawlers plus generated favicons. Source avatars in `data/avatars/` are
 never modified.
 
 Never-crawled stubs (user profiles and instance profiles) older than

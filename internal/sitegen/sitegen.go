@@ -25,6 +25,7 @@ const (
 	filePerm = 0o644
 
 	styleFileName    = "style.css"
+	robotsFileName   = "robots.txt"
 	indexFileName    = "index.html"
 	usersDirName     = "users"
 	instancesDirName = "instances"
@@ -175,6 +176,9 @@ func (g *Generator) writeAll(tmpl *template.Template, data *siteData) error {
 		run  func() error
 	}{
 		{name: "style", run: g.writeStyle},
+		{name: "robots", run: g.writeRobots},
+		{name: "icons", run: g.writeIcons},
+		{name: "vendor", run: g.writeVendor},
 		{name: "avatars", run: g.writeAvatars},
 		{name: "index", run: func() error { return g.writeIndex(tmpl, data) }},
 		{name: "users", run: func() error { return g.writeUsers(tmpl, data) }},
@@ -211,6 +215,15 @@ func (g *Generator) writePage(tmpl *template.Template, name, relPath string, dat
 func (g *Generator) writeStyle() error {
 	path := filepath.Join(g.store.SiteDir(), styleFileName)
 	if err := os.WriteFile(path, []byte(styleCSS), filePerm); err != nil {
+		return fmt.Errorf("write %s: %w", path, err)
+	}
+	return nil
+}
+
+// writeRobots writes the robots.txt that forbids all crawlers.
+func (g *Generator) writeRobots() error {
+	path := filepath.Join(g.store.SiteDir(), robotsFileName)
+	if err := os.WriteFile(path, []byte(robotsTXT), filePerm); err != nil {
 		return fmt.Errorf("write %s: %w", path, err)
 	}
 	return nil

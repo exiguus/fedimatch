@@ -13,7 +13,7 @@ const Module = "github.com/exiguus/fedimatch"
 const Name = "fedimatch"
 
 // Version is the application version.
-const Version = "0.1"
+const Version = "0.2"
 
 // UserAgent is the default crawler identification string, the fallback for
 // CRAWL_USER_AGENT.

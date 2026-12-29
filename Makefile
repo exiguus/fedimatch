@@ -1,4 +1,4 @@
-.PHONY: all lint test fuzz build docker secrets-scan run data-dir docker-run docker-run-direct pipeline notify profile dict-update
+.PHONY: all lint test fuzz build docker secrets-scan run data-dir docker-run docker-run-direct pipeline notify profile dict-update vendor-mermaid
 
 # Default: run lint, tests, secret scan and build
 all: lint test secrets-scan build
@@ -76,3 +76,16 @@ run: build
 # Subcommands: go run ./cmd/dict-gen stopwords | synonyms | all
 dict-update:
 	go run ./cmd/dict-gen all
+
+# Vendored browser assets: mermaid UMD build (a single self-contained file;
+# the ESM build lazy-loads chunks and cannot be vendored alone). Pinned
+# version + SHA256; run deliberately, review the diff, and commit.
+MERMAID_VERSION := 11.17.2
+MERMAID_SHA256 := 581ed7d74bd9048d0e3a91363927d72ef22942d7722546b27f7cc29e35390eb8
+
+vendor-mermaid:
+	curl -fsSL "https://cdn.jsdelivr.net/npm/mermaid@$(MERMAID_VERSION)/dist/mermaid.min.js" \
+		-o internal/sitegen/vendor/mermaid.min.js
+	echo "$(MERMAID_SHA256)  internal/sitegen/vendor/mermaid.min.js" | sha256sum -c -
+	curl -fsSL "https://cdn.jsdelivr.net/npm/mermaid@$(MERMAID_VERSION)/LICENSE" \
+		-o internal/sitegen/vendor/LICENSE-mermaid.txt

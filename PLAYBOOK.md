@@ -667,3 +667,36 @@ Verified live (2026-12-22, hashtags as-is + microformats): image rebuilt,
 data (36 candidates, 406 users, 467 instances; top similarity 0.106 vs 0.031
 before, with #opensource/#privacy hashtag matches). Server healthy, website
 serving the new tables. No notification sent on this run.
+
+**Decision (2026-12-29): self-hosted mermaid instead of the CDN.** The
+strict Content-Security-Policy on fedimatch.exiguus.app (`script-src 'self'
+'unsafe-inline'`) blocks the jsdelivr script, so map charts did not render.
+The ESM build cannot be vendored as one file (its 30KB entry lazy-loads
+`chunks/`), so the single-file UMD build `mermaid.min.js` (v11.17.2, 3.5MB,
+SHA256-pinned) is vendored in `internal/sitegen/vendor/`, embedded via
+`go:embed` (`vendor.go`) and written to `site/vendor/` on every sitegen run;
+the map sub-page template loads it via the `Root` prefix like `style.css`.
+The MIT license text ships in `site/vendor/LICENSE-mermaid.txt` and is
+attributed in NOTICE.md. Updates go through `make vendor-mermaid` (pinned
+version + SHA256 in the Makefile). Golden tests verify vendored assets
+against their source files instead of duplicating 3.5MB in testdata.
+Verified: build, lint, golden tests green, no CDN references left in the
+generated HTML; browser check of the actual chart rendering is left for
+owner review.
+
+**Verified live (2026-12-29, self-hosted assets local e2e)**: image built as
+`fedimatch:e2e` (production image untouched), scratch copy of the production
+data (125MB, `/tmp/fedimatch-e2e-data`), one-shot containers for `maps`
+(87 instance maps, 4521 users), `match` (508 candidates) and `sitegen`, then
+server on 127.0.0.1:8084. All endpoints 200 with correct MIME types: `/`,
+`/robots.txt` (`User-agent: *` / `Disallow: /`), `/favicon.ico`
+(image/vnd.microsoft.icon), `/favicon.png` and `/apple-touch-icon.png`
+(image/png), `/vendor/mermaid.min.js` (served SHA256 matches the Makefile
+pin), `/vendor/LICENSE-mermaid.txt`, `/style.css`, list pages, user page and
+WebP avatar; 404 for unknown paths; 3 icon link tags per head; zero jsdelivr
+references. Headless Chrome rendered a map sub-page from the self-hosted
+bundle: 43 nodes / 86 edges as SVG, screenshot visually verified. Regression
+test `TestNoExternalEmbeddings` now guards the invariant. Not covered (need
+separate owner authorization): live `crawl`/`profile` (real fediverse
+requests) and `notify` (real Telegram send). Review server left running on
+127.0.0.1:8084.
